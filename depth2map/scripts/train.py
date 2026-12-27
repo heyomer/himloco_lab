@@ -56,10 +56,12 @@ def main():
     steps = batches * args.epochs_per_batch
     warmup = max(0.05, min(0.5, 2 / steps))
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, args.learning_rate, total_steps=steps, pct_start=warmup)
-    # The same unseen terrain for every evaluation.
+    # The same unseen terrain and images for every evaluation and every run.
+    torch.manual_seed(10_000)
     test = Scene.random(cfg, 12, 10_000, device)
     size = min(args.batch, 1024)
     test_set = [test.sample(size) for _ in range(4)]
+    torch.manual_seed(args.seed)
 
     def save(name):
         state = {"model": net.state_dict(), "channels": tuple(args.channels), "config": asdict(cfg), "frames": frames}

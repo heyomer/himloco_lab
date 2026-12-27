@@ -86,21 +86,43 @@ class HeightMap:
         self.variance = torch.where(replace, new_variance, self.variance)
         self.measured |= replace & seen
 
+    def _read(self, ix: torch.Tensor, iy: torch.Tensor):
+        """Height and variance of world cells (B, N). The variance is infinite outside of the map."""
+        n = self.cfg.fusion.size
+        a, b = ix - self.corner[:, :1], iy - self.corner[:, 1:]
+        inside = (a >= 0) & (a < n) & (b >= 0) & (b < n)
+        index = torch.remainder(ix, n) * n + torch.remainder(iy, n)
+        height = self.height.flatten(1).gather(1, index)
+        return height, torch.where(inside, self.variance.flatten(1).gather(1, index), torch.inf)
+
+    def _smooth(self, ix, iy, height, variance):
+        """Replace uncertain cells by the mean of their much more certain neighbours. The map itself stays as it is."""
+        f = self.cfg.fusion
+        steps = [(a, b) for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b]
+        near = [self._read(ix + a, iy + b) for a, b in steps]
+        near_height, near_variance = (torch.stack(t) for t in zip(*near))
+        sure = near_variance < f.smooth_ratio**2 * variance
+        weight = sure / near_variance
+        total = weight.sum(0)
+        use = (sure.sum(0) >= f.smooth_count) & torch.isfinite(variance)
+        mean = (weight * near_height).sum(0) / total.clamp_min(1e-9)
+        return torch.where(use, mean, height), torch.where(use, 1.0 / total.clamp_min(1e-9), variance)
+
     def query(self, position: torch.Tensor, yaw: torch.Tensor, points: torch.Tensor | None = None):
         """Height relative to the base and variance at points (..., 2) of the heading frame, by default those of the
         policy. Points outside of the map are flat ground with the start variance."""
-        f, n = self.cfg.fusion, self.cfg.fusion.size
+        f = self.cfg.fusion
         points = self.query_points if points is None else points
         shape = points.shape[:-1]
         px, py = points.reshape(-1, 2).unbind(-1)
         c, s = yaw.cos().unsqueeze(1), yaw.sin().unsqueeze(1)
         ix = torch.floor((c * px - s * py + position[:, :1]) / f.resolution).long()
         iy = torch.floor((s * px + c * py + position[:, 1:2]) / f.resolution).long()
-        a, b = ix - self.corner[:, :1], iy - self.corner[:, 1:]
-        inside = (a >= 0) & (a < n) & (b >= 0) & (b < n)
-        index = torch.remainder(ix, n) * n + torch.remainder(iy, n)
-        height = self.height.flatten(1).gather(1, index) - position[:, 2:3]
-        variance = self.variance.flatten(1).gather(1, index)
+        height, variance = self._read(ix, iy)
+        if f.smooth_count > 0:
+            height, variance = self._smooth(ix, iy, height, variance)
+        height = height - position[:, 2:3]
+        inside = torch.isfinite(variance)
         height = torch.where(inside, height, f.start_height)
         variance = torch.where(inside, variance, f.start_variance)
         return height.view(-1, *shape), variance.view(-1, *shape)

@@ -138,6 +138,21 @@ class TestFusion:
         assert torch.allclose(height[(x > 0.35) & (y > 0.05)], torch.tensor(-0.3))
         assert torch.allclose(height[(x > 0.35) & (y < -0.05)], torch.tensor(-0.1))
 
+    def test_an_uncertain_cell_takes_the_height_of_its_certain_neighbours(self):
+        maps = HeightMap(CFG, 1, "cpu")
+        position, yaw = torch.zeros(1, 3), torch.zeros(1)
+        maps.move(position)
+        maps.height[:], maps.variance[:] = -0.3, 1e-3
+        point = torch.tensor([[0.5, 0.1]])
+        cell = torch.remainder(torch.floor(point[0] / CFG.fusion.resolution).long(), CFG.fusion.size)
+        maps.height[0, cell[0], cell[1]] = 0.4
+        assert maps.query(position, yaw, point)[0].item() == pytest.approx(0.4)
+        maps.variance[0, cell[0], cell[1]] = 0.1
+        assert maps.query(position, yaw, point)[0].item() == pytest.approx(-0.3)
+        outside = maps.query(position, yaw, torch.tensor([[9.0, 0.0]]))
+        assert outside[0].item() == pytest.approx(CFG.fusion.start_height)
+        assert outside[1].item() == CFG.fusion.start_variance
+
     def test_a_changed_ground_is_learned_again(self):
         maps = HeightMap(CFG, 1, "cpu")
         position, yaw, flat = torch.zeros(1, 3), torch.zeros(1), torch.full((1, 48, 32), -0.3)

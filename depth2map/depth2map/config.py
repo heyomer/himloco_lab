@@ -79,6 +79,10 @@ class FusionCfg:
     accept_variance: float = 0.2**2
     keep_measured: bool = True
     """Not in AME-2, see fusion.py."""
+    smooth_ratio: float = 0.5
+    smooth_count: int = 3
+    """A queried cell with at least ``smooth_count`` neighbours whose deviation is below ``smooth_ratio`` times its own
+    takes their weighted mean. The idea is the soft export of ame2_minimal. A count of 0 turns it off."""
 
 
 @dataclass(frozen=True)

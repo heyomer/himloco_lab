@@ -49,12 +49,43 @@ A small network (193,000 parameters, a quarter of the pixels, 500,000 frames on 
 
 | map | in front: mean / P95 / share below 3 cm | under the body |
 |---|---|---|
-| points only | 3.7 / 17.3 / 86 % | 5.2 / 25.4 / 77 % |
+| points only | 3.3 / 16.2 / 84 % | 4.7 / 19.0 / 75 % |
 | network, rule of AME-2 (one run, no camera mount error) | 3.5 / 10.7 / 58 % | 5.1 / 13.9 / 40 % |
-| network, measured cells kept | 2.6 / 9.6 / 75 % | 3.2 / 12.4 / 71 % |
-| network only where nothing was measured (`fill_only`) | 2.0 / 11.0 / 87 % | 2.8 / 14.3 / 78 % |
+| network, measured cells kept | 2.6 / 9.5 / 76 % | 3.1 / 12.3 / 72 % |
+| network only where nothing was measured (`fill_only`) | 1.9 / 10.5 / 87 % | 2.8 / 14.0 / 78 % |
 
 Compare the last two again with the fully trained network.
+
+## Comparison with ame2_minimal
+
+`ame2_minimal` is the repository of the author of AME-2. It has the map fusion and a trained lidar network for the G1, but
+not yet the training code of the network. This runs its fusion, unchanged, next to ours with the same images and network:
+
+```bash
+git clone https://github.com/leggedrobotics/ame2_minimal
+python scripts/compare_fusion.py logs/<run>/model.pt --ame2 ame2_minimal
+```
+
+Same small network, 32 robots on each of the 13 kinds of terrain, error in cm:
+
+| map | mean | P95 | share below 3 cm | flat | edges |
+|---|---|---|---|---|---|
+| points only | 8.0 | 67.8 | 85 % | 5.4 | 16.5 |
+| our version of the rule of AME-2 | 6.1 | 27.9 | 66 % | 4.4 | 11.5 |
+| ame2_minimal, paper map | 5.9 | 28.6 | 68 % | 4.2 | 11.5 |
+| ame2_minimal, paper map, soft export | 5.5 | 27.9 | 74 % | 3.8 | 11.1 |
+| ame2_minimal, lidar map, soft export | 6.4 | 36.5 | 70 % | 4.5 | 12.4 |
+| ours, network | 5.0 | 26.1 | 83 % | 3.3 | 10.3 |
+| ours, `fill_only` | 5.0 | 29.0 | 86 % | 3.2 | 10.6 |
+
+The lidar map is made for a sensor that sees all around the robot and for a network that marks holes. It is listed for
+completeness, not as a judgement of it. Most of our gain comes from `keep_measured`. From ame2_minimal we took the idea of
+the soft export, computed only at the points that the policy asks for.
+
+The published network of `ame2_minimal` is a file of 153 kB. A network of 34,000 parameters (`--channels 8 16 24`) was
+nearly as good here as one of 193,000: mean 5.0 instead of 4.7 cm with `fill_only`, 13.2 instead of 11.6 cm in cells
+without a measurement, at half the time. Both saw only 500,000 frames. The size matters once the map runs inside the
+training of the policy, for thousands of robots at a time.
 
 ## Before the real robot
 
@@ -71,7 +102,8 @@ above the base origin, 20 degrees down. Set your own values and train again.
 
 ## Sources
 
-Written from the paper. The code of `ame2_minimal` is GPL-3 and was not used.
+Written from the paper. The idea of the soft export is from `ame2_minimal`. That repository is GPL-3.0, no code of it is
+copied here, and the comparison loads it from your own clone.
 
 - Camera intrinsics, mount and stereo shadow: `sensors2heightmap-isaaclab`, IIT DLS Lab, BSD-3-Clause.
 - Noise on depth edges and blobs without depth: after `SuperVisualMimic`, Apache-2.0, itself after PHP. Changed: edges are
