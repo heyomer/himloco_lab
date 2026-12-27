@@ -9,6 +9,7 @@ Configuration classes for custom HIMLOCO terrains.
 
 from dataclasses import MISSING
 
+from isaaclab.terrains import SubTerrainBaseCfg
 from isaaclab.terrains.height_field.hf_terrains_cfg import HfTerrainBaseCfg
 from isaaclab.utils import configclass
 from . import him_terrains  
@@ -76,3 +77,53 @@ class HfDiscreteObstaclesTerrainCfg(HfTerrainBaseCfg):
     """The width of the square flat platform at the center of the terrain in meters.
     This is the spawn area for the robot. Defaults to 1.0.
     """
+
+
+@configclass
+class MeshRandomStairsTerrainCfg(SubTerrainBaseCfg):
+    """Isaac Lab pyramid stairs whose step width is drawn for each tile, so every staircase is different."""
+
+    function = him_terrains.random_stairs_terrain
+
+    step_width_range: tuple[float, float] = MISSING
+    """Range of the step width [m]. All steps of one staircase have the same width."""
+
+    step_height_range: tuple[float, float] = MISSING
+    """Step height at difficulty 0 and the highest step at difficulty 1 [m]."""
+
+    max_incline: float = MISSING
+    """Steepest staircase, as step height over step width. Narrow steps are lowered to stay below it."""
+
+    platform_width: float = 2.5
+    """Width of the flat platform at the center, where the robot spawns [m]."""
+
+    inverted: bool = False
+    """Whether the robot starts at the bottom and climbs outwards, instead of starting at the top."""
+
+
+@configclass
+class HfMixedRingsTerrainCfg(HfTerrainBaseCfg):
+    """Square rings of different ground around the spawn platform: stairs, ramps, rough ground and single steps.
+
+    The rings cross any walking direction, so the robot meets the transitions between them wherever it goes.
+    """
+
+    function = him_terrains.hf_mixed_rings_terrain
+
+    step_width_range: tuple[float, float] = MISSING
+    """Range of the stair step width [m], rounded to the horizontal scale."""
+
+    step_height_range: tuple[float, float] = MISSING
+    """Height of stairs and single steps at difficulty 0 and 1 [m]."""
+
+    max_incline: float = MISSING
+    """Steepest stairs, as step height over step width."""
+
+    max_slope: float = MISSING
+    """Slope of the ramps at difficulty 1."""
+
+    noise_range: tuple[float, float] = MISSING
+    """Amplitude of the rough ground at difficulty 0 and 1 [m]."""
+
+    platform_width: float = 2.0
+    """Width of the flat platform at the center [m]."""

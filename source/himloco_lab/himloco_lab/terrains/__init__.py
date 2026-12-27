@@ -7,4 +7,9 @@
 Custom terrain generation utilities for HIMLOCO.
 """
 
-from .him_terrains_cfg import HfPyramidSlopeWithNoiseCfg, HfDiscreteObstaclesTerrainCfg
+from .him_terrains_cfg import (  # noqa: F401
+    HfDiscreteObstaclesTerrainCfg,
+    HfMixedRingsTerrainCfg,
+    HfPyramidSlopeWithNoiseCfg,
+    MeshRandomStairsTerrainCfg,
+)

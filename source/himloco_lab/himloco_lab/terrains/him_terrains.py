@@ -14,6 +14,8 @@ import scipy.interpolate as interpolate
 from typing import TYPE_CHECKING
 
 from isaaclab.terrains.height_field.utils import height_field_to_mesh
+from isaaclab.terrains.trimesh import mesh_terrains
+from isaaclab.terrains.trimesh.mesh_terrains_cfg import MeshPyramidStairsTerrainCfg
 
 if TYPE_CHECKING:
     from . import him_terrains_cfg
@@ -163,3 +165,66 @@ def hf_discrete_obstacles_terrain(
     height_field[x1:x2, y1:y2] = 0
     
     return height_field
+
+
+def random_stairs_terrain(difficulty: float, cfg: him_terrains_cfg.MeshRandomStairsTerrainCfg):
+    """Pyramid stairs of Isaac Lab with a random step width and a limited incline."""
+    step_width = np.random.uniform(*cfg.step_width_range)
+    low, high = cfg.step_height_range
+    high = min(high, cfg.max_incline * step_width)
+    step_height = low + difficulty * (high - low)
+    stairs = MeshPyramidStairsTerrainCfg(
+        size=cfg.size,
+        step_height_range=(step_height, step_height),
+        step_width=step_width,
+        platform_width=cfg.platform_width,
+        border_width=0.0,
+    )
+    function = mesh_terrains.inverted_pyramid_stairs_terrain if cfg.inverted else mesh_terrains.pyramid_stairs_terrain
+    return function(difficulty, stairs)
+
+
+@height_field_to_mesh
+def hf_mixed_rings_terrain(difficulty: float, cfg: him_terrains_cfg.HfMixedRingsTerrainCfg) -> np.ndarray:
+    """Heights that depend on the square distance to the center, built ring by ring from random pieces.
+
+    The outer edge always ends at height zero, so that the tile fits its neighbours.
+    """
+    scale = cfg.horizontal_scale
+    width, length = int(cfg.size[0] / scale), int(cfg.size[1] / scale)
+    x = np.abs(np.arange(width) - (width - 1) / 2.0)
+    y = np.abs(np.arange(length) - (length - 1) / 2.0)
+    ring = np.floor(np.maximum(x[:, None], y[None, :])).astype(int)
+    num_rings = ring.max() + 1
+
+    low, high = cfg.step_height_range
+    noise = cfg.noise_range[0] + difficulty * (cfg.noise_range[1] - cfg.noise_range[0])
+    profile = [0.0] * int(round(cfg.platform_width / 2.0 / scale))
+    rough = np.zeros(num_rings, dtype=bool)
+    previous = None
+    while len(profile) < num_rings:
+        kind = np.random.choice([k for k in ("stairs", "ramp", "rough", "step") if k != previous])
+        previous = kind
+        sign = np.random.choice([-1.0, 1.0])
+        if kind == "stairs":
+            tread = max(1, int(round(np.random.uniform(*cfg.step_width_range) / scale)))
+            top = min(high, cfg.max_incline * tread * scale)
+            rise = sign * (low + difficulty * (max(top, low) - low))
+            for _ in range(np.random.randint(2, 5)):
+                profile += [profile[-1] + rise] * tread
+        elif kind == "ramp":
+            slope = sign * difficulty * cfg.max_slope * scale
+            for _ in range(np.random.randint(8, 15)):
+                profile.append(profile[-1] + slope)
+        elif kind == "rough":
+            start, size = len(profile), np.random.randint(8, 15)
+            rough[start : start + size] = True
+            profile += [profile[-1]] * size
+        else:
+            profile += [profile[-1] + sign * (low + difficulty * (high - low))] * np.random.randint(5, 10)
+        # A short landing between two pieces.
+        profile += [profile[-1]] * np.random.randint(3, 7)
+    profile = np.array(profile[:num_rings])
+    heights = (profile - profile[-1])[ring]
+    heights += rough[ring] * np.random.uniform(-noise, noise, size=heights.shape)
+    return np.rint(heights / cfg.vertical_scale).astype(np.int16)
