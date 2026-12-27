@@ -54,7 +54,8 @@ def main():
     optimizer = torch.optim.AdamW(net.parameters(), lr=args.learning_rate, weight_decay=1e-4)
     batches = max(1, int(args.frames / args.batch))
     steps = batches * args.epochs_per_batch
-    schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, args.learning_rate, total_steps=steps, pct_start=0.05)
+    warmup = max(0.05, min(0.5, 2 / steps))
+    schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, args.learning_rate, total_steps=steps, pct_start=warmup)
     # The same unseen terrain for every evaluation.
     test = Scene.random(cfg, 12, 10_000, device)
     size = min(args.batch, 1024)
