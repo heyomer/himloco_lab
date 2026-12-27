@@ -28,8 +28,9 @@ def _joints(names: list[str]) -> tuple[list[int], list[float]]:
 def _height_scan(ray_starts: torch.Tensor) -> tuple[list[int], list[float]]:
     """Swap each ray with the one at the opposite y of the sensor grid."""
     xy = ray_starts[:, :2]
-    distance = torch.cdist(xy * xy.new_tensor([1.0, -1.0]), xy)
-    nearest = distance.min(dim=1)
+    mirrored = xy * xy.new_tensor([1.0, -1.0])
+    # Plain subtraction. torch.cdist uses matrix products, which are too inexact with TF32 on the GPU.
+    nearest = (mirrored[:, None] - xy[None]).abs().amax(dim=-1).min(dim=1)
     if nearest.values.max() > 1.0e-3:
         raise ValueError("The height scan is not symmetric about the x axis.")
     return nearest.indices.tolist(), [1.0] * len(xy)
