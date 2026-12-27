@@ -14,6 +14,15 @@ from isaaclab.managers import RewardTermCfg as RewTerm
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
     from himloco_lab.envs import HimlocoManagerBasedRLEnv
+    from himloco_lab.sensors import Go2FootSensor
+
+STAND_THRESHOLD = 0.0999
+"""Commands with a smaller norm (vx, vy, yaw rate) are standing commands. The smallest walking command is 0.1."""
+
+
+def is_standing_command(env: ManagerBasedRLEnv, command_name: str = "base_velocity") -> torch.Tensor:
+    return torch.linalg.vector_norm(env.command_manager.get_command(command_name)[:, :3], dim=1) < STAND_THRESHOLD
+
 
 """
 Joint penalties.
@@ -66,15 +75,52 @@ def upward(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg = SceneEntityCfg("r
 
 
 def joint_position_penalty(
-    env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, stand_still_scale: float, velocity_threshold: float
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg,
+    stand_still_scale: float,
+    velocity_threshold: float,
+    foot_sensor_name: str | None = None,
+    max_ground_step: float = 0.03,
 ) -> torch.Tensor:
-    """Penalize joint position error from default on the articulation."""
+    """Penalize the distance to the default pose, more while the robot stands on flat ground.
+
+    The larger scale applies once the command is zero, the base has slowed down below ``velocity_threshold`` in vx, vy
+    and yaw rate, and the ground below the feet differs by less than ``max_ground_step``. On stairs the default pose
+    does not fit the ground, so the larger scale would push a standing robot to move its feet.
+    """
     # extract the used quantities (to enable type-hinting)
     asset: Articulation = env.scene[asset_cfg.name]
-    cmd = torch.linalg.norm(env.command_manager.get_command("base_velocity"), dim=1)
-    body_vel = torch.linalg.norm(asset.data.root_lin_vel_b[:, :2], dim=1)
-    reward = torch.linalg.norm((asset.data.joint_pos - asset.data.default_joint_pos), dim=1)
-    return torch.where(torch.logical_or(cmd > 0.0, body_vel > velocity_threshold), reward, stand_still_scale * reward)
+    speed = torch.linalg.vector_norm(
+        torch.cat((asset.data.root_lin_vel_b[:, :2], asset.data.root_ang_vel_b[:, 2:3]), dim=1), dim=1
+    )
+    still = is_standing_command(env) & (speed < velocity_threshold)
+    if foot_sensor_name is not None:
+        ground_z = env.scene.sensors[foot_sensor_name].ground_z
+        still &= (ground_z.amax(dim=1) - ground_z.amin(dim=1)) < max_ground_step
+    error = asset.data.joint_pos[:, asset_cfg.joint_ids] - asset.data.default_joint_pos[:, asset_cfg.joint_ids]
+    return torch.where(still, stand_still_scale, 1.0) * torch.linalg.vector_norm(error, dim=1)
+
+
+class BoundedActionRate(ManagerTermBase):
+    """Squared action change of each robot with an upper bound. The statistics are logged before the bound."""
+
+    def __init__(self, cfg: RewTerm, env: ManagerBasedRLEnv):
+        super().__init__(cfg, env)
+        self._diagnostics = {}
+
+    def __call__(self, env: ManagerBasedRLEnv, max_penalty: float) -> torch.Tensor:
+        raw = (env.action_manager.action - env.action_manager.prev_action).square().sum(dim=1)
+        self._diagnostics = {
+            "Diagnostics/action_rate_raw": raw.mean(),
+            "Diagnostics/action_rate_bounded_share": (raw > max_penalty).float().mean(),
+        }
+        # Keep non-finite values, so that invalid actions are not silently hidden.
+        return torch.where(torch.isfinite(raw), raw.clamp_max(max_penalty), raw)
+
+    def reset(self, env_ids=None):
+        # Isaac Lab creates a new log dict at every reset.
+        self._env.extras["log"].update(self._diagnostics)
+
 
 def smoothness(env: HimlocoManagerBasedRLEnv) -> torch.Tensor:
     """Penalize the rate of change of the actions using L2 squared kernel."""
@@ -216,6 +262,98 @@ def base_height(
     reward = torch.square(asset.data.root_pos_w[:, 2] - adjusted_target_height)
     reward *= torch.clamp(-env.scene["robot"].data.projected_gravity_b[:, 2], 0, 0.7) / 0.7
     return reward
+
+
+"""
+Quiet walking rewards.
+
+All of them are multiplied by velocity tracking, so a robot that stands still or ignores the command loses the reward
+instead of avoiding a cost. They read the last step of each foot from the Go2FootSensor.
+"""
+
+
+def velocity_tracking(env: ManagerBasedRLEnv, command_name: str, tolerance: float) -> torch.Tensor:
+    """1 for perfect tracking, 0 for standing still under a clear command, always 0 for a standing command.
+
+    The smaller of two scores: the error relative to the command, and exp(-error^2 / tolerance) as in the tracking
+    rewards. The first one is strict at low speed, the second one at high speed.
+    """
+    command = env.command_manager.get_command(command_name)
+    robot = env.scene["robot"].data
+    xy_error = torch.linalg.vector_norm(command[:, :2] - robot.root_lin_vel_b[:, :2], dim=1)
+    yaw_error = (command[:, 2] - robot.root_ang_vel_b[:, 2]).abs()
+    # The floors keep the natural sway of the base from dominating small commands.
+    xy_scale = torch.linalg.vector_norm(command[:, :2], dim=1).clamp_min(0.15)
+    yaw_scale = command[:, 2].abs().clamp_min(0.2)
+    relative = (1.0 - torch.maximum(xy_error / xy_scale, yaw_error / yaw_scale)).clamp_min(0.0)
+    absolute = torch.exp(-torch.maximum(xy_error, yaw_error).square() / tolerance)
+    return torch.minimum(relative, absolute) * ~is_standing_command(env, command_name)
+
+
+def foot_lift(
+    env: ManagerBasedRLEnv,
+    sensor_name: str,
+    command_name: str,
+    tolerance: float,
+    min_height: float,
+    max_interval: float,
+) -> torch.Tensor:
+    """Tracking times the share of min_height that each foot reached in its last step, averaged over the feet.
+
+    The height is counted from the highest ground below the foot during the swing. A foot without a step in the last
+    max_interval seconds counts as zero.
+    """
+    sensor: Go2FootSensor = env.scene.sensors[sensor_name]
+    score = (sensor.swing_height / min_height).clamp(0.0, 1.0) * (sensor.step_age <= max_interval)
+    return velocity_tracking(env, command_name, tolerance) * score.mean(dim=1)
+
+
+def soft_impact(
+    env: ManagerBasedRLEnv,
+    sensor_name: str,
+    command_name: str,
+    tolerance: float,
+    force_scale: float,
+    max_interval: float,
+) -> torch.Tensor:
+    """Tracking times 1 / (1 + (impact force / force_scale)^4) of the last step, averaged over the feet."""
+    sensor: Go2FootSensor = env.scene.sensors[sensor_name]
+    score = (sensor.step_age <= max_interval) / (1.0 + (sensor.impact_force / force_scale).pow(4))
+    return velocity_tracking(env, command_name, tolerance) * score.mean(dim=1)
+
+
+class soft_landing(ManagerTermBase):
+    """Tracking times 1 / (1 + (landing speed / speed_scale)^2) of the last step, averaged over the feet.
+
+    The score is paid until the next step, so stepping less often does not pay.
+    """
+
+    def __init__(self, cfg: RewTerm, env: ManagerBasedRLEnv):
+        super().__init__(cfg, env)
+        self._diagnostics = {}
+
+    def __call__(
+        self,
+        env: ManagerBasedRLEnv,
+        sensor_name: str,
+        command_name: str,
+        tolerance: float,
+        speed_scale: float,
+        max_interval: float,
+    ) -> torch.Tensor:
+        sensor: Go2FootSensor = env.scene.sensors[sensor_name]
+        recent = sensor.step_age <= max_interval
+        count = recent.sum().clamp_min(1)
+        self._diagnostics = {
+            "Diagnostics/landing_speed": (sensor.landing_speed * recent).sum() / count,
+            "Diagnostics/swing_height": (sensor.swing_height * recent).sum() / count,
+            "Diagnostics/impact_force": (sensor.impact_force * recent).sum() / count,
+        }
+        score = recent / (1.0 + (sensor.landing_speed / speed_scale).square())
+        return velocity_tracking(env, command_name, tolerance) * score.mean(dim=1)
+
+    def reset(self, env_ids=None):
+        self._env.extras["log"].update(self._diagnostics)
 
 
 """

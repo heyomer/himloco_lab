@@ -1,2 +1,3 @@
 from .commands import UniformLevelVelocityCommand
 from .commands_cfg import UniformLevelVelocityCommandCfg
+from .mixed_velocity_command import MixedVelocityCommand, MixedVelocityCommandCfg

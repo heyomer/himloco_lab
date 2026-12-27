@@ -63,9 +63,12 @@ def apply_periodic_external_force_torque(
         torques = zero_torques
     
     # set the forces and torques into the buffers
-    asset.permanent_wrench_composer.set_forces_and_torques(
-        forces=forces, torques=torques, env_ids=env_ids, body_ids=asset_cfg.body_ids
-    )
+    if hasattr(asset, "permanent_wrench_composer"):
+        asset.permanent_wrench_composer.set_forces_and_torques(
+            forces=forces, torques=torques, env_ids=env_ids, body_ids=asset_cfg.body_ids
+        )
+    else:  # Isaac Lab before 2.3.2
+        asset.set_external_force_and_torque(forces, torques, env_ids=env_ids, body_ids=asset_cfg.body_ids)
     
     # increment call count
     env.external_force_call_count += 1
