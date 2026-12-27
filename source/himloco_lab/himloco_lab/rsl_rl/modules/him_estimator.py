@@ -7,8 +7,38 @@ import torch.nn.functional as F
 import torch.distributions as torchd
 from torch.distributions import Normal, Categorical
 
+VELOCITY_DIM = 3
+NUM_FEET = 4
+FOOT_DIM = 3 * NUM_FEET
+"""Height above the ground, contact and vertical speed of the four feet."""
+STATE_DIM = VELOCITY_DIM + FOOT_DIM
+"""Values that are estimated explicitly. The latent vector follows them."""
+
+
+def split_encoder_output(parts: torch.Tensor):
+    """Base velocity, foot height, contact logits, foot speed and the raw latent vector."""
+    velocity = parts[..., :3]
+    height = parts[..., 3:7]
+    contact = parts[..., 7:11]
+    foot_speed = parts[..., 11:15]
+    return velocity, height, contact, foot_speed, parts[..., 15:]
+
+
+def format_encoder_output(parts: torch.Tensor) -> torch.Tensor:
+    """What the policy gets: the state with contact probabilities, then the latent vector with unit length."""
+    velocity, height, contact, foot_speed, z = split_encoder_output(parts)
+    z = F.normalize(z, dim=-1, p=2.0)
+    return torch.cat((velocity, height, torch.sigmoid(contact), foot_speed, z), dim=-1)
+
 
 class HIMEstimator(nn.Module):
+    """Estimates the base velocity, the state of the feet and a latent vector from the observation history.
+
+    The targets are the values of the next step in the critic observations, right after the policy terms:
+    ``base_lin_vel`` (3) and ``foot_state`` (12), with the scales of the environment. The latent vector is trained
+    with the contrastive loss of HIMLoco.
+    """
+
     def __init__(self,
                  temporal_steps,
                  num_one_step_obs,
@@ -38,7 +68,7 @@ class HIMEstimator(nn.Module):
         for l in range(len(enc_hidden_dims) - 1):
             enc_layers += [nn.Linear(enc_input_dim, enc_hidden_dims[l]), activation]
             enc_input_dim = enc_hidden_dims[l]
-        enc_layers += [nn.Linear(enc_input_dim, enc_hidden_dims[-1] + 3)]
+        enc_layers += [nn.Linear(enc_input_dim, STATE_DIM + enc_hidden_dims[-1])]
         self.encoder = nn.Sequential(*enc_layers)
 
         # Target
@@ -57,21 +87,12 @@ class HIMEstimator(nn.Module):
         self.learning_rate = learning_rate
         self.optimizer = optim.Adam(self.parameters(), lr=self.learning_rate)
 
-    def get_latent(self, obs_history):
-        vel, z = self.encode(obs_history)
-        return vel.detach(), z.detach()
+    @property
+    def output_dim(self) -> int:
+        return STATE_DIM + self.num_latent
 
     def forward(self, obs_history):
-        parts = self.encoder(obs_history.detach())
-        vel, z = parts[..., :3], parts[..., 3:]
-        z = F.normalize(z, dim=-1, p=2)
-        return vel.detach(), z.detach()
-
-    def encode(self, obs_history):
-        parts = self.encoder(obs_history.detach())
-        vel, z = parts[..., :3], parts[..., 3:]
-        z = F.normalize(z, dim=-1, p=2)
-        return vel, z
+        return format_encoder_output(self.encoder(obs_history.detach())).detach()
 
     def update(self, obs_history, next_critic_obs, lr=None):
         if lr is not None:
@@ -79,12 +100,14 @@ class HIMEstimator(nn.Module):
             for param_group in self.optimizer.param_groups:
                 param_group['lr'] = self.learning_rate
                 
-        vel = next_critic_obs[:, self.num_one_step_obs:self.num_one_step_obs+3].detach()
-        next_obs = next_critic_obs.detach()[:, 3:self.num_one_step_obs+3]
+        n = self.num_one_step_obs
+        target_velocity, target_height, target_contact, target_speed, _ = split_encoder_output(
+            next_critic_obs[:, n : n + STATE_DIM].detach()
+        )
+        next_obs = next_critic_obs.detach()[:, 3 : n + 3]
 
-        z_s = self.encoder(obs_history)
+        velocity, height, contact, foot_speed, z_s = split_encoder_output(self.encoder(obs_history))
         z_t = self.target(next_obs)
-        pred_vel, z_s = z_s[..., :3], z_s[..., 3:]
 
         z_s = F.normalize(z_s, dim=-1, p=2)
         z_t = F.normalize(z_t, dim=-1, p=2)
@@ -105,15 +128,26 @@ class HIMEstimator(nn.Module):
         log_p_t = F.log_softmax(score_t / self.temperature, dim=-1)
 
         swap_loss = -0.5 * (q_s * log_p_t + q_t * log_p_s).mean()
-        estimation_loss = F.mse_loss(pred_vel, vel)
-        losses = estimation_loss + swap_loss
+        velocity_loss = F.mse_loss(velocity, target_velocity)
+        height_loss = F.mse_loss(height, target_height)
+        contact_loss = F.binary_cross_entropy_with_logits(contact, target_contact)
+        speed_loss = F.mse_loss(foot_speed, target_speed)
+        losses = velocity_loss + height_loss + contact_loss + speed_loss + swap_loss
 
         self.optimizer.zero_grad()
         losses.backward()
         nn.utils.clip_grad_norm_(self.parameters(), self.max_grad_norm)
         self.optimizer.step()
 
-        return estimation_loss.item(), swap_loss.item()
+        # Detached tensors, so that logging does not wait for the GPU in every mini-batch.
+        return {
+            "velocity": velocity_loss.detach(),
+            "foot_height": height_loss.detach(),
+            "foot_contact": contact_loss.detach(),
+            "foot_speed": speed_loss.detach(),
+            "contact_accuracy": ((contact > 0) == (target_contact > 0.5)).float().mean(),
+            "swap": swap_loss.detach(),
+        }
 
 
 @torch.no_grad()

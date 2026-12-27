@@ -92,11 +92,11 @@ class HIMActorCritic(nn.Module):
         self.num_actions = num_actions
         self.num_one_step_obs = num_one_step_obs
 
-        mlp_input_dim_a = num_one_step_obs + 3 + 16
-        mlp_input_dim_c = num_critic_obs
-
         # Estimator
         self.estimator = HIMEstimator(temporal_steps=self.history_size, num_one_step_obs=num_one_step_obs)
+
+        mlp_input_dim_a = num_one_step_obs + self.estimator.output_dim
+        mlp_input_dim_c = num_critic_obs
 
         # Policy
         actor_layers = []
@@ -164,15 +164,14 @@ class HIMActorCritic(nn.Module):
 
     def update_distribution(self, obs_history):
         with torch.no_grad():
-            vel, latent = self.estimator(obs_history)
-        actor_input = torch.cat((obs_history[:,:self.num_one_step_obs], vel, latent), dim=-1)
+            estimate = self.estimator(obs_history)
+        actor_input = torch.cat((obs_history[:, :self.num_one_step_obs], estimate), dim=-1)
 
         # Check for NaN/Inf in inputs
         if torch.isnan(actor_input).any() or torch.isinf(actor_input).any():
             print(f"[ERROR] NaN/Inf detected in actor_input before normalization!")
             print(f"  - obs_history stats: min={obs_history.min():.4f}, max={obs_history.max():.4f}, mean={obs_history.mean():.4f}, has_nan={torch.isnan(obs_history).any()}")
-            print(f"  - vel stats: min={vel.min():.4f}, max={vel.max():.4f}, mean={vel.mean():.4f}, has_nan={torch.isnan(vel).any()}")
-            print(f"  - latent stats: min={latent.min():.4f}, max={latent.max():.4f}, mean={latent.mean():.4f}, has_nan={torch.isnan(latent).any()}")
+            print(f"  - estimate stats: min={estimate.min():.4f}, max={estimate.max():.4f}, mean={estimate.mean():.4f}, has_nan={torch.isnan(estimate).any()}")
             raise ValueError("NaN/Inf in actor_input before normalization")
         
         mean = self.actor(actor_input)
@@ -202,15 +201,13 @@ class HIMActorCritic(nn.Module):
         return self.distribution.log_prob(actions).sum(dim=-1)
 
     def act_inference(self, obs_history, observations=None):
-        vel, latent = self.estimator(obs_history)
-        actions_mean = self.actor(torch.cat((obs_history[:,:self.num_one_step_obs], vel, latent), dim=-1))
-        return actions_mean
+        estimate = self.estimator(obs_history)
+        return self.actor(torch.cat((obs_history[:, :self.num_one_step_obs], estimate), dim=-1))
     
     def test_inference(self, obs_history, observations=None):
-        vel, latent = self.estimator(obs_history)
-        actions_mean = self.actor(torch.cat((obs_history[:,:self.num_one_step_obs], vel, latent), dim=-1))
-        estimator_output = torch.cat((vel, latent), dim=-1)
-        return actions_mean, estimator_output
+        estimate = self.estimator(obs_history)
+        actions_mean = self.actor(torch.cat((obs_history[:, :self.num_one_step_obs], estimate), dim=-1))
+        return actions_mean, estimate
 
     def evaluate(self, critic_observations, **kwargs):
         value = self.critic(critic_observations)

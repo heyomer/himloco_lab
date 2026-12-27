@@ -51,8 +51,11 @@ class HIMPPO:
                  use_clipped_value_loss=True,
                  schedule="fixed",
                  desired_kl=0.01,
+                 mirror=None,
                  device='cpu',
                  ):
+        """mirror: object with ``extend(name, batch)`` for "policy", "critic" and "action", which appends the mirrored
+        samples to a batch. None trains without symmetry."""
 
         self.device = device
 
@@ -61,6 +64,7 @@ class HIMPPO:
         self.learning_rate = learning_rate
 
         # PPO components
+        self.mirror = mirror
         self.actor_critic = actor_critic
         self.actor_critic.to(self.device)
         self.storage = None # initialized later
@@ -119,20 +123,32 @@ class HIMPPO:
     def update(self):
         mean_value_loss = 0
         mean_surrogate_loss = 0
-        mean_estimation_loss = 0
-        mean_swap_loss = 0
-        
+        mean_estimator_losses = {}
+
         generator = self.storage.mini_batch_generator(self.num_mini_batches, self.num_learning_epochs)
 
         for obs_batch, critic_obs_batch, actions_batch, next_critic_obs_batch, target_values_batch, advantages_batch, returns_batch, old_actions_log_prob_batch, \
             old_mu_batch, old_sigma_batch in generator:
                 
+                # Symmetry as in RSL-RL: the mirrored samples follow the original ones and share their returns and
+                # old probabilities. KL and entropy use the original samples only.
+                batch_size = obs_batch.shape[0]
+                if self.mirror is not None:
+                    obs_batch = self.mirror.extend("policy", obs_batch)
+                    critic_obs_batch = self.mirror.extend("critic", critic_obs_batch)
+                    next_critic_obs_batch = self.mirror.extend("critic", next_critic_obs_batch)
+                    actions_batch = self.mirror.extend("action", actions_batch)
+                    old_actions_log_prob_batch = old_actions_log_prob_batch.repeat(2, 1)
+                    target_values_batch = target_values_batch.repeat(2, 1)
+                    advantages_batch = advantages_batch.repeat(2, 1)
+                    returns_batch = returns_batch.repeat(2, 1)
+
                 self.actor_critic.act(obs_batch)
                 actions_log_prob_batch = self.actor_critic.get_actions_log_prob(actions_batch)
                 value_batch = self.actor_critic.evaluate(critic_obs_batch)
-                mu_batch = self.actor_critic.action_mean
-                sigma_batch = self.actor_critic.action_std
-                entropy_batch = self.actor_critic.entropy
+                mu_batch = self.actor_critic.action_mean[:batch_size]
+                sigma_batch = self.actor_critic.action_std[:batch_size]
+                entropy_batch = self.actor_critic.entropy[:batch_size]
 
                 # KL
                 if self.desired_kl != None and self.schedule == 'adaptive':
@@ -150,7 +166,7 @@ class HIMPPO:
                             param_group['lr'] = self.learning_rate
 
                 #Estimator Update
-                estimation_loss, swap_loss = self.actor_critic.estimator.update(obs_batch, next_critic_obs_batch, lr=self.learning_rate)
+                estimator_losses = self.actor_critic.estimator.update(obs_batch, next_critic_obs_batch, lr=self.learning_rate)
 
                 # Surrogate loss
                 ratio = torch.exp(actions_log_prob_batch - torch.squeeze(old_actions_log_prob_batch))
@@ -179,14 +195,13 @@ class HIMPPO:
 
                 mean_value_loss += value_loss.item()
                 mean_surrogate_loss += surrogate_loss.item()
-                mean_estimation_loss += estimation_loss
-                mean_swap_loss += swap_loss
+                for name, value in estimator_losses.items():
+                    mean_estimator_losses[name] = mean_estimator_losses.get(name, 0.0) + value
 
         num_updates = self.num_learning_epochs * self.num_mini_batches
         mean_value_loss /= num_updates
         mean_surrogate_loss /= num_updates
-        mean_estimation_loss /= num_updates
-        mean_swap_loss /= num_updates
+        mean_estimator_losses = {name: float(value) / num_updates for name, value in mean_estimator_losses.items()}
         self.storage.clear()
 
-        return mean_value_loss, mean_surrogate_loss, estimation_loss, swap_loss
+        return mean_value_loss, mean_surrogate_loss, mean_estimator_losses

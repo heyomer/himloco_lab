@@ -28,6 +28,7 @@
 #
 # Copyright (c) 2021 ETH Zurich, Nikita Rudin
 
+import importlib
 import time
 import os
 from collections import deque
@@ -82,7 +83,11 @@ class HIMOnPolicyRunner:
         
         # Initialize algorithm
         alg_class = eval(train_cfg["algorithm_class_name"])  # HIMPPO
-        self.alg: HIMPPO = alg_class(actor_critic, device=self.device, **self.alg_cfg)
+        alg_cfg = dict(self.alg_cfg)
+        if alg_cfg.get("mirror"):
+            module, name = alg_cfg["mirror"].split(":")
+            alg_cfg["mirror"] = getattr(importlib.import_module(module), name)(self.env.unwrapped)
+        self.alg: HIMPPO = alg_class(actor_critic, device=self.device, **alg_cfg)
         
         # Training configuration
         self.num_steps_per_env = train_cfg["num_steps_per_env"]
@@ -193,7 +198,7 @@ class HIMOnPolicyRunner:
                 start = stop
                 self.alg.compute_returns(critic_obs)
                 
-            mean_value_loss, mean_surrogate_loss, mean_estimation_loss, mean_swap_loss = self.alg.update()
+            mean_value_loss, mean_surrogate_loss, estimator_losses = self.alg.update()
             stop = time.time()
             learn_time = stop - start
             self.current_learning_iteration = it
@@ -256,9 +261,19 @@ class HIMOnPolicyRunner:
         loss_dict = {
             'value_function': locs['mean_value_loss'],
             'surrogate': locs['mean_surrogate_loss'],
-            'estimation': locs['mean_estimation_loss'],
-            'swap': locs['mean_swap_loss'],
+            'swap': locs['estimator_losses']['swap'],
         }
+        # Root mean square errors in physical units. The scales are those of the critic observations.
+        errors = locs['estimator_losses']
+        estimator_dict = {
+            'base_velocity_error_mps': errors['velocity'] ** 0.5 / 2.0,
+            'foot_height_error_mm': errors['foot_height'] ** 0.5 * 100.0,
+            'foot_speed_error_mps': errors['foot_speed'] ** 0.5,
+            'foot_contact_accuracy': errors['contact_accuracy'],
+            'foot_contact_loss': errors['foot_contact'],
+        }
+        for key, value in estimator_dict.items():
+            self.writer.add_scalar(f'Estimator/{key}', value, locs['it'])
         for key, value in loss_dict.items():
             self.writer.add_scalar(f'Loss/{key}', value, locs['it'])
         
@@ -291,6 +306,8 @@ class HIMOnPolicyRunner:
             # Add losses
             for key, value in loss_dict.items():
                 log_string += f"""{f'Mean {key} loss:':>{pad}} {value:.4f}\n"""
+            for key, value in estimator_dict.items():
+                log_string += f"""{f'Estimator {key}:':>{pad}} {value:.4f}\n"""
             # Add rewards
             log_string += (
                 f"""{'Mean reward:':>{pad}} {statistics.mean(locs['rewbuffer']):.2f}\n"""

@@ -154,6 +154,10 @@ class HIMPPPOAlgorithmCfg:
     desired_kl: float = 0.01
     """The desired KL divergence for adaptive learning rate. Default is 0.01."""
 
+    mirror: str | None = None
+    """Left-right mirror of the robot as "module:class", built from the environment. It doubles every mini-batch with
+    mirrored samples. Default is None, which trains without symmetry."""
+
 @configclass
 class HIMOnPolicyRunnerCfg(HIMBaseRunnerCfg):
     """Configuration of the runner for on-policy algorithms."""

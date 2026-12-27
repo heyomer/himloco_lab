@@ -8,7 +8,8 @@
 import copy
 import os
 import torch
-import torch.nn.functional as F
+
+from himloco_lab.rsl_rl.modules.him_estimator import format_encoder_output
 
 
 def export_himloco_policy_as_jit(
@@ -19,7 +20,7 @@ def export_himloco_policy_as_jit(
     """Export HimLoco dual network (encoder + policy) as a single TorchScript JIT file.
     
     The exported model combines encoder and policy into a single forward pass:
-    obs_history -> encoder -> [vel, latent] -> policy -> actions
+    obs_history -> encoder -> [state, latent] -> policy -> actions
     
     Args:
         actor_critic: The HIMActorCritic module containing estimator and actor.
@@ -44,6 +45,7 @@ class _HimlcoPolicyJitExporter(torch.nn.Module):
         # Copy actor and encoder networks
         self.actor = copy.deepcopy(actor_critic.actor)
         self.estimator = copy.deepcopy(actor_critic.estimator.encoder)
+        self.num_one_step_obs = actor_critic.num_one_step_obs
     
     def forward(self, obs_history):
         """Forward pass: obs_history -> actions
@@ -54,22 +56,9 @@ class _HimlcoPolicyJitExporter(torch.nn.Module):
         Returns:
             actions: Action outputs [batch, num_actions]
         """
-        # Run encoder: extract vel and latent from observation history
-        parts = self.estimator(obs_history)
-        
-        # Split into vel and latent (assuming encoder outputs 19 dims: 3 vel + 16 latent)
-        vel = parts[..., :3]
-        z = parts[..., 3:19]
-        
-        # Normalize latent representation (L2 normalization)
-        z = F.normalize(z, dim=-1, p=2.0)
-        
-        # Get current observation (first num_one_step_obs dims)
-        # Assuming obs_history has shape [batch, history_size * 45], get first 45 dims
-        current_obs = obs_history[..., :45]
-        
-        # Concatenate: [current_obs, vel, latent] -> policy
-        policy_input = torch.cat((current_obs, vel, z), dim=-1)
+        # Policy input: current observation, estimated state and latent vector
+        estimate = format_encoder_output(self.estimator(obs_history))
+        policy_input = torch.cat((obs_history[..., : self.num_one_step_obs], estimate), dim=-1)
         
         # Run policy network
         actions = self.actor(policy_input)
@@ -112,11 +101,11 @@ def export_himloco_policy_as_onnx(
     if not os.path.exists(path):
         os.makedirs(path, exist_ok=True)
     
-    # Export encoder network (obs_history -> [vel, latent])
+    # Export encoder network (obs_history -> [state, latent])
     encoder_exporter = _HimlocoEncoderOnnxExporter(actor_critic, verbose)
     encoder_exporter.export(path, encoder_filename)
     
-    # Export policy network (obs + vel + latent -> actions)
+    # Export policy network (obs + encoder output -> actions)
     policy_exporter = _HimlcoPolicyOnnxExporter(actor_critic, verbose)
     policy_exporter.export(path, policy_filename)
     
@@ -134,30 +123,15 @@ class _HimlocoEncoderOnnxExporter(torch.nn.Module):
         self.encoder = copy.deepcopy(actor_critic.estimator.encoder)
         
     def forward(self, obs_history):
-        """Forward pass: obs_history -> [vel, latent]
+        """Forward pass: obs_history -> estimated state and latent vector
         
         Args:
             obs_history: Historical observations [batch, history_size * num_one_step_obs]
             
         Returns:
-            encoder_output: [vel(3) + latent(16)] concatenated output [batch, 19]
+            encoder_output: base velocity(3), foot height(4), foot contact(4), foot speed(4), latent(16) [batch, 31]
         """
-        import torch.nn.functional as F
-        
-        # Run encoder network
-        parts = self.encoder(obs_history)
-        
-        # Split into vel and latent
-        vel = parts[..., :3]
-        z = parts[..., 3:]
-        
-        # Normalize latent representation (L2 normalization)
-        z = F.normalize(z, dim=-1, p=2)
-        
-        # Concatenate vel and normalized latent
-        encoder_output = torch.cat([vel, z], dim=-1)
-        
-        return encoder_output
+        return format_encoder_output(self.encoder(obs_history))
     
     def export(self, path, filename):
         self.to("cpu")
@@ -189,11 +163,10 @@ class _HimlcoPolicyOnnxExporter(torch.nn.Module):
         self.actor = copy.deepcopy(actor_critic.actor)
         
     def forward(self, obs):
-        """Forward pass: [current_obs + vel + latent] -> actions
+        """Forward pass: current observation and encoder output -> actions
         
         Args:
-            obs: Concatenated input [batch, num_one_step_obs + 3 + 16]
-                 = [current_obs(45) + vel(3) + latent(16)] = 64 dims
+            obs: Current observation(45) and encoder output(31) [batch, 76]
             
         Returns:
             actions: Action outputs [batch, num_actions]

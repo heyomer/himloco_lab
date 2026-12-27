@@ -277,10 +277,13 @@ class HimlocoVecEnvWrapper(VecEnv):
         # Environment returns single-step obs, wrapper does history stacking
         # [new_single_step_obs, old_history[:-single_step]]
         if self.history_length > 0:
+            # A new episode starts with an empty history, like the deployed controller. This must not write into the
+            # old buffer, as the last observation of the episode is only stored after this step.
+            history = self.obs_history_buf * (dones == 0).unsqueeze(-1)
             self.obs_history_buf = torch.cat(
                 (
                     current_obs[:, :self.num_one_step_obs],
-                    self.obs_history_buf[:, :-self.num_one_step_obs]
+                    history[:, :-self.num_one_step_obs]
                 ),
                 dim=-1
             )
