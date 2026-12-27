@@ -24,16 +24,17 @@ from himloco_lab.sensors import FOOT_NAMES, Go2FootSensorCfg
 from himloco_lab.tasks.locomotion import mdp
 import himloco_lab.terrains as him_terrains
 
-# Default pose with the base 345 mm above the ground, close to its mean height while walking (e09 in unitree_rl_lab).
-# It is the spawn pose, the zero of the actions and the target of the joint_pos reward.
+# Default pose, the thighs and calves of e09 in unitree_rl_lab with vertical hips. It is the spawn pose, the zero of the
+# actions and the target of the joint_pos and hip rewards.
 DEFAULT_JOINT_POS = {
-    ".*L_hip_joint": 0.05,
-    ".*R_hip_joint": -0.05,
+    ".*_hip_joint": 0.0,
     "F[L,R]_thigh_joint": 0.78,
     "R[L,R]_thigh_joint": 0.90,
     ".*_calf_joint": -1.35,
 }
-BASE_HEIGHT = 0.345
+BASE_HEIGHT = 0.350
+"""Height of the base in the default pose on flat ground, from the kinematics of the robot model: 0.354 m at the front
+and 0.347 m at the rear feet. Change it together with the pose."""
 
 # Joint dynamics of a real Go2, identified by IIT with PACE and averaged over the four legs
 # (https://github.com/iit-DLSLab/sim2real-robot-identification, robot_model/go2/isaaclab_identified_parameters.py).
@@ -418,6 +419,17 @@ class RewardsCfg:
             "stand_still_scale": 5.0,
             "velocity_threshold": 0.1,
             "foot_sensor_name": "contact_forces",
+        },
+    )
+    # Hips that are 0.1 rad off on all legs cost as much as a velocity error of 0.12 m/s at the final tolerance.
+    straight_hips = RewTerm(
+        func=mdp.straight_walking_hips,
+        weight=-0.5,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", joint_names=".*_hip_joint"),
+            "command_name": "base_velocity",
+            "max_lateral": 0.1,  # m/s
+            "max_yaw_rate": 0.2,  # rad/s
         },
     )
 

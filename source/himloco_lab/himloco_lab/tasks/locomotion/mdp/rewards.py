@@ -101,6 +101,29 @@ def joint_position_penalty(
     return torch.where(still, stand_still_scale, 1.0) * torch.linalg.vector_norm(error, dim=1)
 
 
+def straight_walking_hips(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg,
+    command_name: str,
+    max_lateral: float,
+    max_yaw_rate: float,
+    min_forward: float = 0.0999,
+) -> torch.Tensor:
+    """Sum of the distances of the hip joints to their default angle while the robot is told to walk along x.
+
+    Sideways walking and turning need the hips, so the penalty fades out linearly with these commands and is zero from
+    ``max_lateral`` and ``max_yaw_rate`` on. A fade instead of a switch, because the yaw rate of the heading commands
+    approaches zero slowly. Commands without forward or backward motion are free.
+    """
+    robot = env.scene[asset_cfg.name].data
+    command = env.command_manager.get_command(command_name)
+    straight = (1.0 - command[:, 1].abs() / max_lateral).clamp_min(0.0)
+    straight = straight * (1.0 - command[:, 2].abs() / max_yaw_rate).clamp_min(0.0)
+    straight = straight * (command[:, 0].abs() >= min_forward)
+    error = robot.joint_pos[:, asset_cfg.joint_ids] - robot.default_joint_pos[:, asset_cfg.joint_ids]
+    return straight * error.abs().sum(dim=1)
+
+
 class BoundedActionRate(ManagerTermBase):
     """Squared action change of each robot with an upper bound. The statistics are logged before the bound."""
 

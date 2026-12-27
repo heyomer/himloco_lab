@@ -109,8 +109,8 @@ Differences of this branch from the original `himloco_lab` (experiment `h01`):
 
 - **Commands:** standing, turning in place, walking towards a heading, walking in circles and omnidirectional walking, each for 4 to 8 s. The vx and yaw limits rise separately, once the robots keep up on easy terrain.
 - **Terrain:** 15 types in 40 columns. Stairs have a random step width of 20 to 40 cm and at most 42 degrees.
-- **Rewards:** foot lift of at least 3 cm above the highest ground passed, soft landing, low impact force, four feet on the ground while standing. The velocity tolerance shrinks from 0.25 to 0.10 between iterations 500 and 2000.
-- **Robot:** motor friction and armature measured by IIT on a real Go2, randomized gains, 0 to 15 ms command delay.
+- **Rewards:** foot lift of at least 3 cm above the highest ground passed, soft landing, low impact force, four feet on the ground while standing, hips at zero while walking straight ahead or back. The velocity tolerance shrinks from 0.25 to 0.10 between iterations 500 and 2000.
+- **Robot:** default pose with vertical hips and the base at 0.35 m, motor friction and armature measured by IIT on a real Go2, randomized gains, 0 to 15 ms command delay.
 - **Estimator:** also predicts height above the ground, contact and vertical speed of the feet, 31 outputs in total.
 - **Symmetry:** every PPO and estimator batch also contains its left-right mirror image.
 
