@@ -3,7 +3,7 @@ from __future__ import annotations
 import torch
 from dataclasses import MISSING
 
-from isaaclab.actuators import IdealPDActuator, IdealPDActuatorCfg
+from isaaclab.actuators import DelayedPDActuator, IdealPDActuator, IdealPDActuatorCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.types import ArticulationActions
 
@@ -116,6 +116,26 @@ class UnitreeActuatorCfg_Go2HV(UnitreeActuatorCfg):
     X2 = 30
     Y1 = 20.2
     Y2 = 23.4
+
+
+class DelayedUnitreeActuator(UnitreeActuator, DelayedPDActuator):
+    """Unitree torque-speed curve whose joint targets arrive late, while the PD law uses the current joint state.
+
+    The delay is a whole number of physics steps, drawn for each robot at every reset.
+    """
+
+    cfg: DelayedUnitreeActuatorCfg_Go2HV
+
+
+@configclass
+class DelayedUnitreeActuatorCfg_Go2HV(UnitreeActuatorCfg_Go2HV):
+    class_type: type = DelayedUnitreeActuator
+
+    min_delay: int = 0
+    """Minimum delay in physics steps."""
+
+    max_delay: int = 0
+    """Maximum delay in physics steps."""
 
 
 @configclass
