@@ -12,71 +12,123 @@ from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.scene import InteractiveSceneCfg
-from isaaclab.sensors import ContactSensorCfg, RayCasterCfg, patterns
+from isaaclab.sensors import RayCasterCfg, patterns
 from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR, ISAACLAB_NUCLEUS_DIR
 from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
 
 from himloco_lab.assets.unitree import UNITREE_GO2_CFG as ROBOT_CFG
+from himloco_lab.assets.unitree_actuators import DelayedUnitreeActuatorCfg_Go2HV
+from himloco_lab.sensors import FOOT_NAMES, Go2FootSensorCfg
 from himloco_lab.tasks.locomotion import mdp
 import himloco_lab.terrains as him_terrains
 
-COBBLESTONE_ROAD_CFG = terrain_gen.TerrainGeneratorCfg(
+# Default pose with the base 345 mm above the ground, close to its mean height while walking (e09 in unitree_rl_lab).
+# It is the spawn pose, the zero of the actions and the target of the joint_pos reward.
+DEFAULT_JOINT_POS = {
+    ".*L_hip_joint": 0.05,
+    ".*R_hip_joint": -0.05,
+    "F[L,R]_thigh_joint": 0.78,
+    "R[L,R]_thigh_joint": 0.90,
+    ".*_calf_joint": -1.35,
+}
+BASE_HEIGHT = 0.345
+
+# Joint dynamics of a real Go2, identified by IIT with PACE and averaged over the four legs
+# (https://github.com/iit-DLSLab/sim2real-robot-identification, robot_model/go2/isaaclab_identified_parameters.py).
+# Dynamic and viscous friction need Isaac Sim 5.0 or newer.
+JOINT_FRICTION = {".*_hip_joint": 0.24, ".*_thigh_joint": 0.22, ".*_calf_joint": 0.70}
+GO2_MOTORS = DelayedUnitreeActuatorCfg_Go2HV(
+    joint_names_expr=[".*"],
+    stiffness=25.0,
+    damping=0.5,
+    armature={".*_hip_joint": 0.017, ".*_thigh_joint": 0.019, ".*_calf_joint": 0.036},  # kg m^2
+    friction=JOINT_FRICTION,  # static, N m
+    dynamic_friction=JOINT_FRICTION,  # N m
+    viscous_friction={".*_hip_joint": 0.22, ".*_thigh_joint": 0.24, ".*_calf_joint": 0.20},  # N m s/rad
+    max_delay=3,  # physics steps, so 0 to 15 ms
+)
+
+STEPS_PER_ITERATION = 100
+"""num_steps_per_env of the runner, to give the curriculum in iterations."""
+
+STAIRS = {
+    "step_width_range": (0.20, 0.40),
+    "step_height_range": (0.05, 0.23),
+    "max_incline": math.tan(math.radians(42.0)),
+}
+
+# 40 columns, so a proportion of 0.025 is one column. Everything here can be walked without seeing the ground. Gaps,
+# stepping stones and beams come once the policy gets a height map.
+TERRAIN_CFG = terrain_gen.TerrainGeneratorCfg(
     size=(8.0, 8.0),
     border_width=25.0,
     num_rows=10,  # number of difficulty levels
-    num_cols=20,  # number of terrain types
+    num_cols=40,  # number of terrain types
     horizontal_scale=0.1,  # [m] grid resolution
     vertical_scale=0.005,  # [m] height scale
     slope_threshold=0.75,
     difficulty_range=(0.0, 1.0),
-    use_cache=True,
+    use_cache=False,  # the cache does not notice changes of the terrain functions
     sub_terrains={
-        "hf_pyramid_slope": terrain_gen.HfPyramidSlopedTerrainCfg(
-            proportion=0.05, 
-            slope_range=(0.0, 0.4),  
-            platform_width=3.0,  
-            border_width=0.0,
-        ),
-        "hf_pyramid_slope_inv": terrain_gen.HfInvertedPyramidSlopedTerrainCfg(
-            proportion=0.05, 
-            slope_range=(0.0, 0.4),  
-            platform_width=3.0,
-            border_width=0.0,  
-        ),
-        "hf_slope_with_noise": him_terrains.HfPyramidSlopeWithNoiseCfg(
-            proportion=0.2,
-            slope_range=(0.0, 0.4),
-            platform_width=3.0,
-            border_width=0.0,
-            noise_amplitude_range=(0.01, 0.08),
+        # -- continuous ground, 25%
+        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=0.05),
+        "rough": him_terrains.HfPyramidSlopeWithNoiseCfg(
+            proportion=0.05,
+            slope_range=(0.0, 0.0),
+            platform_width=2.0,
+            noise_amplitude_range=(0.01, 0.04),
             noise_step=0.005,
             downsampled_scale=0.2,
         ),
-        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(
-            proportion=0.3,
-            step_height_range=(0.05, 0.23),  # 0.05 + 0.18 * difficulty
-            step_width=0.30, 
-            platform_width=3.0, 
-            border_width=0.0,  
+        "wave": terrain_gen.HfWaveTerrainCfg(proportion=0.05, amplitude_range=(0.02, 0.16), num_waves=3),
+        "slope": terrain_gen.HfPyramidSlopedTerrainCfg(proportion=0.025, slope_range=(0.0, 0.42), platform_width=2.0),
+        "slope_inv": terrain_gen.HfInvertedPyramidSlopedTerrainCfg(
+            proportion=0.025, slope_range=(0.0, 0.42), platform_width=2.0
         ),
-        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(
-            proportion=0.3,
-            step_height_range=(0.05, 0.23),  
-            step_width=0.30,
-            platform_width=3.0,
-            border_width=0.0,  
+        "rough_slope": him_terrains.HfPyramidSlopeWithNoiseCfg(
+            proportion=0.025,
+            slope_range=(0.0, 0.42),
+            platform_width=2.0,
+            noise_amplitude_range=(0.01, 0.04),
+            noise_step=0.005,
+            downsampled_scale=0.2,
         ),
-        "discrete_obstacles": him_terrains.HfDiscreteObstaclesTerrainCfg(
-            proportion=0.1,
-            max_height_range=(0.05, 0.15),  # 0.05 + 0.1 * difficulty
-            obstacle_size_range=(1.0, 2.0),  # min=1m, max=2m
+        "rough_slope_inv": him_terrains.HfPyramidSlopeWithNoiseCfg(
+            proportion=0.025,
+            slope_range=(0.0, 0.42),
+            platform_width=2.0,
+            noise_amplitude_range=(0.01, 0.04),
+            noise_step=0.005,
+            downsampled_scale=0.2,
+            inverted=True,
+        ),
+        # -- stairs, 35%
+        "stairs_down": him_terrains.MeshRandomStairsTerrainCfg(proportion=0.175, **STAIRS),
+        "stairs_up": him_terrains.MeshRandomStairsTerrainCfg(proportion=0.175, inverted=True, **STAIRS),
+        # -- height differences, 25%
+        "platform": terrain_gen.MeshBoxTerrainCfg(proportion=0.05, box_height_range=(0.05, 0.25), platform_width=2.5),
+        "pit": terrain_gen.MeshPitTerrainCfg(proportion=0.05, pit_depth_range=(0.05, 0.25), platform_width=2.5),
+        "blocks": terrain_gen.MeshRandomGridTerrainCfg(
+            proportion=0.05, grid_width=0.45, grid_height_range=(0.02, 0.10), platform_width=2.0
+        ),
+        "obstacles": him_terrains.HfDiscreteObstaclesTerrainCfg(
+            proportion=0.05,
+            max_height_range=(0.05, 0.15),
+            obstacle_size_range=(1.0, 2.0),
             num_obstacles=20,
-            platform_width=3.0,
+            platform_width=2.0,
         ),
+        "thresholds": terrain_gen.MeshRailsTerrainCfg(
+            proportion=0.05, rail_thickness_range=(0.05, 0.15), rail_height_range=(0.03, 0.12), platform_width=2.0
+        ),
+        # -- all of the above in one tile, 15%
+        "mixed": him_terrains.HfMixedRingsTerrainCfg(proportion=0.15, max_slope=0.42, noise_range=(0.01, 0.04), **STAIRS),
     },
 )
+# Terrain on which a robot has to keep up with the command before the velocity limits rise.
+EASY_TERRAINS = ["flat", "rough", "wave", "slope", "slope_inv", "rough_slope", "rough_slope_inv"]
 
 
 @configclass
@@ -87,7 +139,7 @@ class RobotSceneCfg(InteractiveSceneCfg):
     terrain = TerrainImporterCfg(
         prim_path="/World/ground",
         terrain_type="generator",  # "plane", "generator"
-        terrain_generator=COBBLESTONE_ROAD_CFG,  # None, COBBLESTONE_ROAD_CFG
+        terrain_generator=TERRAIN_CFG,
         max_init_terrain_level=5,
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
@@ -104,7 +156,11 @@ class RobotSceneCfg(InteractiveSceneCfg):
         debug_vis=False,
     )
     # robots
-    robot: ArticulationCfg = ROBOT_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
+    robot: ArticulationCfg = ROBOT_CFG.replace(
+        prim_path="{ENV_REGEX_NS}/Robot",
+        init_state=ROBOT_CFG.init_state.replace(joint_pos=DEFAULT_JOINT_POS),
+        actuators={"GO2HV": GO2_MOTORS},
+    )
 
     # sensors
     height_scanner = RayCasterCfg(
@@ -123,7 +179,8 @@ class RobotSceneCfg(InteractiveSceneCfg):
         debug_vis=False,
         mesh_prim_paths=["/World/ground"],  
     )
-    contact_forces = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/.*", history_length=3, track_air_time=True)
+    # Contacts of all bodies, and height, speed and last step of the feet.
+    contact_forces = Go2FootSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/.*", history_length=3, track_air_time=True)
     # lights
     sky_light = AssetBaseCfg(
         prim_path="/World/skyLight",
@@ -170,7 +227,32 @@ class EventCfg:
         },
     )
 
-    # reset
+    # Drawn once per robot. Isaac Lab sets these values through the CPU, which would slow down every reset.
+    joint_dynamics = EventTerm(
+        func=mdp.randomize_joint_parameters,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", joint_names=".*"),
+            "friction_distribution_params": (0.8, 1.2),
+            "armature_distribution_params": (0.8, 1.2),
+            "operation": "scale",
+            "distribution": "uniform",
+        },
+    )
+
+    # reset. The command delay is also drawn at every reset, by the actuator itself.
+
+    actuator_gains = EventTerm(
+        func=mdp.randomize_actuator_gains,
+        mode="reset",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", joint_names=".*"),
+            "stiffness_distribution_params": (0.9, 1.1),
+            "damping_distribution_params": (0.9, 1.1),
+            "operation": "scale",
+            "distribution": "uniform",
+        },
+    )
 
     reset_base = EventTerm(
         func=mdp.reset_root_state_uniform,
@@ -224,19 +306,16 @@ class EventCfg:
 class CommandsCfg:
     """Command specifications for the MDP."""
 
-    base_velocity = mdp.UniformLevelVelocityCommandCfg(
+    # The shares of standing, turning, walking and so on are the defaults of MixedVelocityCommandCfg.
+    base_velocity = mdp.MixedVelocityCommandCfg(
         asset_name="robot",
-        resampling_time_range=(10.0, 10.0),
-        debug_vis=True,
-        heading_command=True,
-        ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
-            lin_vel_x=(-1, 1), lin_vel_y=(-1.0, 1.0), ang_vel_z=(-2.0, 2.0), heading=(-math.pi, math.pi)
-        ),
+        resampling_time_range=(4.0, 8.0),
         heading_control_stiffness=0.5,
-        curriculums_limit_ranges=(-2, 2),
-        low_vel_env_lin_x_ranges=(-1, 1),
-        rel_high_vel_envs=0.2,
-        min_command_norm=0.2,
+        debug_vis=True,
+        ranges=mdp.MixedVelocityCommandCfg.Ranges(lin_vel_x=(-0.6, 1.5), lin_vel_y=(-0.5, 0.5), ang_vel_z=(-2.0, 2.0)),
+        limit_ranges=mdp.MixedVelocityCommandCfg.Ranges(
+            lin_vel_x=(-0.6, 1.5), lin_vel_y=(-0.5, 0.5), ang_vel_z=(-2.0, 2.0)
+        ),
     )
 
 
@@ -279,7 +358,10 @@ class ObservationsCfg:
     @configclass
     class CriticCfg(PolicyCfg):
         """Observations for critic group."""
-        base_lin_vel = ObsTerm(func=mdp.base_lin_vel, scale=2.0, clip=(-100, 100), noise=Unoise(n_min=-0.1, n_max=0.1))
+        # The estimator takes its targets from the next two terms, which must stay right after the policy terms.
+        # They have no noise, as in the original HIMLoco.
+        base_lin_vel = ObsTerm(func=mdp.base_lin_vel, scale=2.0, clip=(-100, 100))
+        foot_state = ObsTerm(func=mdp.foot_state, params={"sensor_name": "contact_forces"})
         base_external_force = ObsTerm(
             func=mdp.base_external_force,
             params={"asset_cfg": SceneEntityCfg("robot", body_names="base")},
@@ -291,6 +373,7 @@ class ObservationsCfg:
             clip=(-100, 100),
             noise=Unoise(n_min=-0.1, n_max=0.1)
         )
+        last_step = ObsTerm(func=mdp.last_step, params={"sensor_name": "contact_forces", "max_interval": 0.75})
 
         def __post_init__(self):
             self.enable_corruption = True
@@ -303,143 +386,107 @@ class ObservationsCfg:
 class RewardsCfg:
     """Reward terms for the MDP."""
 
-    # -- task
+    # -- task. The tolerance (std squared) shrinks from 0.25 to 0.10, see the curriculum.
     track_lin_vel_xy = RewTerm(
-        func=mdp.track_lin_vel_xy_exp, 
-        weight=1.0, 
-        params={
-            "command_name": "base_velocity", 
-            "std": math.sqrt(0.25)
-        },
+        func=mdp.track_lin_vel_xy_exp, weight=1.5, params={"command_name": "base_velocity", "std": math.sqrt(0.25)}
     )
     track_ang_vel_z = RewTerm(
-        func=mdp.track_ang_vel_z_exp, 
-        weight=0.5, 
-        params={
-            "command_name": "base_velocity", 
-            "std": math.sqrt(0.25)
-        },
+        func=mdp.track_ang_vel_z_exp, weight=1.0, params={"command_name": "base_velocity", "std": math.sqrt(0.25)}
     )
 
     # -- base
     base_linear_velocity = RewTerm(func=mdp.lin_vel_z_l2, weight=-2.0)
     base_angular_velocity = RewTerm(func=mdp.ang_vel_xy_l2, weight=-0.05)
     flat_orientation_l2 = RewTerm(func=mdp.flat_orientation_l2, weight=-0.2)
+    base_height_l2 = RewTerm(
+        func=mdp.base_height,
+        weight=-5.0,
+        params={"target_height": BASE_HEIGHT, "sensor_cfg": SceneEntityCfg("base_height_scanner")},
+    )
+
+    # -- joints
     joint_acc = RewTerm(func=mdp.joint_acc_l2, weight=-2.5e-7)
     energy = RewTerm(func=mdp.energy, weight=-2e-5)
-    
-    base_height_l2 = RewTerm(
-        func=mdp.base_height, 
-        weight=-1.0, 
+    dof_pos_limits = RewTerm(func=mdp.joint_pos_limits, weight=-10.0)
+    action_rate = RewTerm(func=mdp.BoundedActionRate, weight=-0.1, params={"max_penalty": 50.0})
+    smoothness = RewTerm(func=mdp.smoothness, weight=-0.01)
+    joint_pos = RewTerm(
+        func=mdp.joint_position_penalty,
+        weight=-0.1,
         params={
-            "target_height": 0.3,
-            "sensor_cfg": SceneEntityCfg("base_height_scanner"),
+            "asset_cfg": SceneEntityCfg("robot", joint_names=".*"),
+            "stand_still_scale": 5.0,
+            "velocity_threshold": 0.1,
+            "foot_sensor_name": "contact_forces",
         },
     )
 
-    feet_height_body = RewTerm(
-        func=mdp.feet_height_body,
-        weight=-0.01,
+    # -- feet
+    foot_lift = RewTerm(
+        func=mdp.foot_lift,
+        weight=0.5,
         params={
-            "asset_cfg": SceneEntityCfg("robot", body_names=".*_foot"),
-            "target_height": -0.2,
+            "sensor_name": "contact_forces",
             "command_name": "base_velocity",
-        }
+            "tolerance": 0.25,
+            "min_height": 0.03,
+            "max_interval": 0.75,
+        },
+    )
+    soft_landing = RewTerm(
+        func=mdp.soft_landing,
+        weight=1.0,
+        params={
+            "sensor_name": "contact_forces",
+            "command_name": "base_velocity",
+            "tolerance": 0.25,
+            "speed_scale": 0.4,  # landing speed that halves the score (m/s)
+            "max_interval": 0.75,
+        },
+    )
+    soft_impact = RewTerm(
+        func=mdp.soft_impact,
+        weight=1.0,
+        params={
+            "sensor_name": "contact_forces",
+            "command_name": "base_velocity",
+            "tolerance": 0.25,
+            "force_scale": 60.0,  # peak force of the first 30 ms that halves the score (N)
+            "max_interval": 0.75,
+        },
+    )
+    stand_contact = RewTerm(
+        func=mdp.feet_contact_without_cmd,
+        weight=0.25,  # counts the feet, so 1.0 with all four on the ground
+        params={
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot"),
+            "command_name": "base_velocity",
+        },
+    )
+    feet_slide = RewTerm(
+        func=mdp.feet_slide,
+        weight=-0.1,
+        params={
+            # The same order in both, as each velocity is multiplied by the contact of the same foot.
+            "asset_cfg": SceneEntityCfg("robot", body_names=FOOT_NAMES, preserve_order=True),
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=FOOT_NAMES, preserve_order=True),
+        },
+    )
+    feet_stumble = RewTerm(
+        func=mdp.feet_stumble,
+        weight=-0.5,
+        params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot")},
     )
 
-    action_rate = RewTerm(func=mdp.action_rate_l2, weight=-0.01)
-    smoothness = RewTerm(func=mdp.smoothness, weight=-0.01)
-    # joint_torques = RewTerm(func=mdp.joint_torques_l2, weight=-2e-4)
-    # joint_vel = RewTerm(func=mdp.joint_vel_l2, weight=-0.001)
-    
-    # head_undesired_contacts = RewTerm(
-    #     func=mdp.undesired_contacts,
-    #     weight=-1,
-    #     params={
-    #         "threshold": 0.3,
-    #         "sensor_cfg": SceneEntityCfg("contact_forces", body_names=["Head_.*"]),
-    #     },
-    # )
-    
-    # other_undesired_contacts = RewTerm(
-    #     func=mdp.undesired_contacts,
-    #     weight=-0.01,
-    #     params={
-    #         "threshold": 0.3,
-    #         "sensor_cfg": SceneEntityCfg("contact_forces", body_names=[".*_hip", ".*_thigh", ".*_calf"]),
-    #     },
-    # )
-
-    # is_terminated = RewTerm(func=mdp.is_terminated, weight=-5.0)
-    # joint_pos_limits = RewTerm(func=mdp.joint_pos_limits, weight=-5.0)
-    # joint_vel_limits = RewTerm(func=mdp.joint_vel_limits, weight=-5.0)
-    # applied_torque_limits = RewTerm(func=mdp.applied_torque_limits, weight=-5.0)
-    
-    # feet_air_time = RewTerm(
-    #     func=mdp.feet_air_time,
-    #     weight=0.1,
-    #     params={
-    #         "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot"),
-    #         "command_name": "base_velocity",
-    #         "threshold": 0.5,
-    #     },
-    # )
-    
-    # feet_stumble = RewTerm(
-    #     func=mdp.feet_stumble,
-    #     weight=-0.01,
-    #     params={
-    #         "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot"),
-    #     },
-    # )
-
-    # joint_pos = RewTerm(
-    #     func=mdp.joint_position_penalty,
-    #     weight=-0.1,
-    #     params={
-    #         "asset_cfg": SceneEntityCfg("robot", joint_names=".*"),
-    #         "stand_still_scale": 5.0,
-    #         "velocity_threshold": 0.3,
-    #     },
-    # )
-    
-    # feet_contact_forces = RewTerm(
-    #     func=mdp.contact_forces,
-    #     weight=-0.02,
-    #     params={
-    #         "threshold": 100.0,
-    #         "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot"),
-    #     },
-    # )
-
-
-####################################################################################
-
-    # # -- feet
-    # air_time_variance = RewTerm(
-    #     func=mdp.air_time_variance_penalty,
-    #     weight=-1.0,
-    #     params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot")},
-    # )
-    # feet_slide = RewTerm(
-    #     func=mdp.feet_slide,
-    #     weight=-0.1,
-    #     params={
-    #         "asset_cfg": SceneEntityCfg("robot", body_names=".*_foot"),
-    #         "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot"),
-    #     },
-    # )
-    # feet_gait = RewTerm(
-    #     func=mdp.feet_gait,
-    #     weight=1.0,
-    #     params={
-    #         "period": 0.5,  
-    #         "offset": [0.0, 0.5, 0.5, 0.0],  # （LF, RF, LH, RH）
-    #         "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot"),
-    #         "threshold": 0.5,
-    #         "command_name": "base_velocity",
-    #     },
-    # )
+    # -- other
+    undesired_contacts = RewTerm(
+        func=mdp.undesired_contacts,
+        weight=-1.0,
+        params={
+            "threshold": 1.0,
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=["Head_.*", ".*_hip", ".*_thigh", ".*_calf"]),
+        },
+    )
 
 
 @configclass
@@ -462,8 +509,32 @@ class TerminationsCfg:
 class CurriculumCfg:
     """Curriculum terms for the MDP."""
 
-    terrain_levels = CurrTerm(func=mdp.terrain_levels_vel)
-    lin_vel_cmd_levels = CurrTerm(mdp.lin_vel_cmd_levels)
+    terrain_levels = CurrTerm(
+        func=mdp.terrain_levels_walk,
+        params={"command_name": "base_velocity", "min_distance": 3.0, "up_share": 0.75, "down_share": 0.5},
+    )
+    command_limits = CurrTerm(
+        func=mdp.command_limits,
+        params={
+            "command_name": "base_velocity",
+            "terrain_names": EASY_TERRAINS,
+            "share": 0.8,
+            "vx_step": 0.1,
+            "yaw_step": 0.1,
+            "interval": 1000,  # environment steps, so 10 iterations
+        },
+    )
+    tracking_tolerance = CurrTerm(
+        func=mdp.tracking_tolerance,
+        params={
+            "std_terms": ["track_lin_vel_xy", "track_ang_vel_z"],
+            "tolerance_terms": ["foot_lift", "soft_landing", "soft_impact"],
+            "start": 0.25,
+            "end": 0.10,
+            "start_step": 500 * STEPS_PER_ITERATION,
+            "end_step": 2000 * STEPS_PER_ITERATION,
+        },
+    )
 
 
 @configclass
@@ -505,7 +576,8 @@ class RobotEnvCfg(ManagerBasedRLEnvCfg):
 
         # update sensor update periods
         # we tick all the sensors based on the smallest update period (physics update period)
-        self.scene.contact_forces.update_period = self.sim.dt * self.decimation
+        # Landing speed and impact force are measured at every physics step.
+        self.scene.contact_forces.update_period = self.sim.dt
         self.scene.height_scanner.update_period = self.sim.dt * self.decimation
         self.scene.base_height_scanner.update_period = self.sim.dt * self.decimation
 
@@ -524,15 +596,16 @@ class RobotPlayEnvCfg(RobotEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         self.scene.num_envs = 64
-        self.scene.terrain.terrain_generator.num_cols = 10
+        self.scene.terrain.terrain_generator.num_cols = 40
         self.scene.terrain.max_init_terrain_level = 10
         self.scene.terrain.terrain_generator.curriculum = True
-        self.commands.base_velocity.heading_command = False
-        self.commands.base_velocity.ranges = mdp.UniformLevelVelocityCommandCfg.Ranges(
-            lin_vel_x=(1, 1), lin_vel_y=(-0.0, 0.0), ang_vel_z=(-0, 0), 
-        )
-        self.commands.base_velocity.low_vel_env_lin_x_ranges=(1,1)
-        
+        # Walk straight ahead at 1 m/s. play_interactive.py overwrites this with the keyboard.
+        command = self.commands.base_velocity
+        command.stand = command.turn = command.heading = command.arc = 0.0
+        command.omni = 1.0
+        command.omni_vx, command.omni_vy, command.omni_yaw = (1.0, 1.0), (0.0, 0.0), (0.0, 0.0)
+        self.curriculum.command_limits = None
+
         # Disable randomization events for play mode
         self.events.add_base_mass = None
         self.events.randomize_rigid_body_com = None
