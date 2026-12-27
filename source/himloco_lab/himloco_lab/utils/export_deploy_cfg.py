@@ -101,6 +101,7 @@ def export_deploy_cfg(env: ManagerBasedRLEnv, log_dir, history_length: int = 0, 
     for obs_name, obs_cfg in obs_terms:
         obs_dims = tuple(obs_cfg.func(env, **obs_cfg.params).shape)
         term_cfg = obs_cfg.copy()
+        term_cfg.noise = None  # not deployed, and noise models with a state cannot be written to the file
         if term_cfg.scale is not None:
             scale = term_cfg.scale.detach().cpu().numpy().tolist()
             if isinstance(scale, float):

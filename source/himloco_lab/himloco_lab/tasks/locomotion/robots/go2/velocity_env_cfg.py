@@ -17,6 +17,7 @@ from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR, ISAACLAB_NUCLEUS_DIR
 from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
+from isaaclab.utils.noise import GaussianNoiseCfg, NoiseModelWithAdditiveBiasCfg
 
 from himloco_lab.assets.unitree import UNITREE_GO2_CFG as ROBOT_CFG
 from himloco_lab.assets.unitree_actuators import DelayedUnitreeActuatorCfg_Go2HV
@@ -48,8 +49,21 @@ GO2_MOTORS = DelayedUnitreeActuatorCfg_Go2HV(
     friction=JOINT_FRICTION,  # static, N m
     dynamic_friction=JOINT_FRICTION,  # N m
     viscous_friction={".*_hip_joint": 0.22, ".*_thigh_joint": 0.24, ".*_calf_joint": 0.20},  # N m s/rad
-    max_delay=3,  # physics steps, so 0 to 15 ms
+    max_delay=1,  # physics steps, so 0 or 5 ms, as identified by IIT
 )
+
+
+def noise_with_offset(limit: float, offset_std: float) -> NoiseModelWithAdditiveBiasCfg:
+    """Uniform noise at every step plus an offset that stays the same for the whole episode, one per component.
+
+    The offset stands for an encoder zero or an IMU mount that is slightly off.
+    """
+    return NoiseModelWithAdditiveBiasCfg(
+        noise_cfg=Unoise(n_min=-limit, n_max=limit),
+        bias_noise_cfg=GaussianNoiseCfg(mean=0.0, std=offset_std, operation="abs"),
+        sample_bias_per_component=True,
+    )
+
 
 STEPS_PER_ITERATION = 100
 """num_steps_per_env of the runner, to give the curriculum in iterations."""
@@ -206,6 +220,7 @@ class EventCfg:
             "dynamic_friction_range": (0.2, 1.25),
             "restitution_range": (0.0, 0.0),
             "num_buckets": 64,
+            "make_consistent": True,  # dynamic friction at most as high as static friction
         },
     )
 
@@ -214,17 +229,29 @@ class EventCfg:
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names="base"),
-            "mass_distribution_params": (-1.0, 2.0),
+            "mass_distribution_params": (-1.0, 3.0),  # kg
             "operation": "add",
         },
     )
-    
+
+    # Without the base: this function starts from the default masses and would undo the term above.
+    scale_leg_masses = EventTerm(
+        func=mdp.randomize_rigid_body_mass,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=[".*_hip", ".*_thigh", ".*_calf", ".*_foot"]),
+            "mass_distribution_params": (0.9, 1.1),
+            "operation": "scale",
+        },
+    )
+
+    # Less to the side, where the robot could only balance the offset with its hips.
     randomize_rigid_body_com = EventTerm(
         func=mdp.randomize_rigid_body_com,
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names="base"),
-            "com_range": {"x": (-0.05, 0.05), "y": (-0.05, 0.05), "z": (-0.05, 0.05)},
+            "com_range": {"x": (-0.03, 0.03), "y": (-0.02, 0.02), "z": (-0.03, 0.03)},
         },
     )
 
@@ -259,7 +286,7 @@ class EventCfg:
         func=mdp.reset_root_state_uniform,
         mode="reset",
         params={
-            "pose_range": {"x": (-0.5, 0.5), "y": (-0.5, 0.5), "yaw": (0.0, 0.0)},
+            "pose_range": {"x": (-0.5, 0.5), "y": (-0.5, 0.5), "yaw": (-math.pi, math.pi)},
             "velocity_range": {
                 "x": (0.0, 0.0),
                 "y": (0.0, 0.0),
@@ -272,11 +299,12 @@ class EventCfg:
     )
 
     reset_robot_joints = EventTerm(
-        func=mdp.reset_joints_by_scale,
+        # An offset, because a scale would leave the hips at their default of zero.
+        func=mdp.reset_joints_by_offset,
         mode="reset",
         params={
-            "position_range": (0.5, 1.5),
-            "velocity_range": (0, 0),
+            "position_range": (-0.2, 0.2),  # rad
+            "velocity_range": (0.0, 0.0),
         },
     )
 
@@ -295,9 +323,15 @@ class EventCfg:
     push_robot = EventTerm(
         func=mdp.push_by_setting_velocity,
         mode="interval",
-        interval_range_s=(16.0, 16.0),
+        interval_range_s=(10.0, 15.0),
         params={
-            "velocity_range": {"x": (-1, 1), "y": (-1, 1)},
+            "velocity_range": {
+                "x": (-1.0, 1.0),
+                "y": (-1.0, 1.0),
+                "roll": (-0.5, 0.5),
+                "pitch": (-0.5, 0.5),
+                "yaw": (-0.5, 0.5),
+            },
             "asset_cfg": SceneEntityCfg("robot", body_names="base"),
         },
     )
@@ -343,8 +377,8 @@ class ObservationsCfg:
             func=mdp.generated_commands, clip=(-100, 100), params={"command_name": "base_velocity"}
         )
         base_ang_vel = ObsTerm(func=mdp.base_ang_vel, scale=0.25, clip=(-100, 100), noise=Unoise(n_min=-0.2, n_max=0.2))
-        projected_gravity = ObsTerm(func=mdp.projected_gravity, clip=(-100, 100), noise=Unoise(n_min=-0.05, n_max=0.05))
-        joint_pos_rel = ObsTerm(func=mdp.joint_pos_rel, clip=(-100, 100), noise=Unoise(n_min=-0.01, n_max=0.01))
+        projected_gravity = ObsTerm(func=mdp.projected_gravity, clip=(-100, 100), noise=noise_with_offset(0.05, 0.01))
+        joint_pos_rel = ObsTerm(func=mdp.joint_pos_rel, clip=(-100, 100), noise=noise_with_offset(0.01, 0.01))
         joint_vel_rel = ObsTerm(
             func=mdp.joint_vel_rel, scale=0.05, clip=(-100, 100), noise=Unoise(n_min=-1.5, n_max=1.5)
         )
@@ -378,6 +412,9 @@ class ObservationsCfg:
 
         def __post_init__(self):
             self.enable_corruption = True
+            # The critic and the estimator targets see the noise, but not the sensor offsets of the policy.
+            self.projected_gravity.noise = self.projected_gravity.noise.noise_cfg
+            self.joint_pos_rel.noise = self.joint_pos_rel.noise.noise_cfg
 
     # privileged observations
     critic: CriticCfg = CriticCfg()
