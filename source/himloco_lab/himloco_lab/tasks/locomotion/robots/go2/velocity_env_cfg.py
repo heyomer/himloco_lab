@@ -67,9 +67,6 @@ def noise_with_offset(limit: float, offset_std: float) -> NoiseModelWithAdditive
     )
 
 
-STEPS_PER_ITERATION = 100
-"""num_steps_per_env of the runner, to give the curriculum in iterations."""
-
 STAIRS = {
     "step_width_range": (0.20, 0.40),
     "step_height_range": (0.05, 0.23),
@@ -427,7 +424,7 @@ class ObservationsCfg:
 class RewardsCfg:
     """Reward terms for the MDP."""
 
-    # -- task. The tolerance (std squared) shrinks from 0.25 to 0.10, see the curriculum.
+    # -- task. A tolerance (std squared) of 0.10 did not improve the tracking in unitree_rl_lab.
     track_lin_vel_xy = RewTerm(
         func=mdp.track_lin_vel_xy_exp, weight=1.5, params={"command_name": "base_velocity", "std": math.sqrt(0.25)}
     )
@@ -456,27 +453,25 @@ class RewardsCfg:
         weight=-0.1,
         params={
             "asset_cfg": SceneEntityCfg("robot", joint_names=".*"),
-            "stand_still_scale": 5.0,
-            "velocity_threshold": 0.1,
+            "stand_still_scale": 35.0,  # -3.5 in total, as in e18 of unitree_rl_lab
             "foot_sensor_name": "contact_forces",
         },
     )
-    # Hips that are 0.1 rad off on all legs cost as much as a velocity error of 0.12 m/s at the final tolerance.
-    straight_hips = RewTerm(
-        func=mdp.straight_walking_hips,
-        weight=-0.5,
+    hip_deviation = RewTerm(
+        func=mdp.hip_deviation,
+        weight=-5.0,
         params={
-            "asset_cfg": SceneEntityCfg("robot", joint_names=".*_hip_joint"),
             "command_name": "base_velocity",
-            "max_lateral": 0.1,  # m/s
-            "max_yaw_rate": 0.2,  # rad/s
+            "asset_cfg": SceneEntityCfg("robot", joint_names=".*_hip_joint"),
+            "free_angle": 0.05,  # rad
+            "free_angle_per_speed": 0.4,  # rad per m/s
         },
     )
 
     # -- feet
     foot_lift = RewTerm(
         func=mdp.foot_lift,
-        weight=0.5,
+        weight=1.5,  # with 0.5 the robots of unitree_rl_lab lifted their feet only 10 to 15 mm
         params={
             "sensor_name": "contact_forces",
             "command_name": "base_velocity",
@@ -517,7 +512,7 @@ class RewardsCfg:
     )
     feet_slide = RewTerm(
         func=mdp.feet_slide,
-        weight=-0.1,
+        weight=-0.25,
         params={
             # The same order in both, as each velocity is multiplied by the contact of the same foot.
             "asset_cfg": SceneEntityCfg("robot", body_names=FOOT_NAMES, preserve_order=True),
@@ -574,17 +569,6 @@ class CurriculumCfg:
             "vx_step": 0.1,
             "yaw_step": 0.1,
             "interval": 1000,  # environment steps, so 10 iterations
-        },
-    )
-    tracking_tolerance = CurrTerm(
-        func=mdp.tracking_tolerance,
-        params={
-            "std_terms": ["track_lin_vel_xy", "track_ang_vel_z"],
-            "tolerance_terms": ["foot_lift", "soft_landing", "soft_impact"],
-            "start": 0.25,
-            "end": 0.10,
-            "start_step": 500 * STEPS_PER_ITERATION,
-            "end_step": 2000 * STEPS_PER_ITERATION,
         },
     )
 

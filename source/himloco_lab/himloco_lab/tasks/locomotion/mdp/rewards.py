@@ -78,50 +78,42 @@ def joint_position_penalty(
     env: ManagerBasedRLEnv,
     asset_cfg: SceneEntityCfg,
     stand_still_scale: float,
-    velocity_threshold: float,
-    foot_sensor_name: str | None = None,
+    foot_sensor_name: str,
     max_ground_step: float = 0.03,
 ) -> torch.Tensor:
-    """Penalize the distance to the default pose, more while the robot stands on flat ground.
+    """Penalize the distance to the default pose, more while the robot is told to stand on flat ground.
 
-    The larger scale applies once the command is zero, the base has slowed down below ``velocity_threshold`` in vx, vy
-    and yaw rate, and the ground below the feet differs by less than ``max_ground_step``. On stairs the default pose
-    does not fit the ground, so the larger scale would push a standing robot to move its feet.
+    The larger scale does not depend on the speed of the base: in unitree_rl_lab e17 swayed just fast enough to escape it.
+    On stairs the default pose does not fit the ground and the larger scale would push a standing robot to move its feet,
+    so it only applies where the ground below the feet differs by less than ``max_ground_step``.
     """
-    # extract the used quantities (to enable type-hinting)
     asset: Articulation = env.scene[asset_cfg.name]
-    speed = torch.linalg.vector_norm(
-        torch.cat((asset.data.root_lin_vel_b[:, :2], asset.data.root_ang_vel_b[:, 2:3]), dim=1), dim=1
-    )
-    still = is_standing_command(env) & (speed < velocity_threshold)
-    if foot_sensor_name is not None:
-        ground_z = env.scene.sensors[foot_sensor_name].ground_z
-        still &= (ground_z.amax(dim=1) - ground_z.amin(dim=1)) < max_ground_step
+    ground_z = env.scene.sensors[foot_sensor_name].ground_z
+    flat = (ground_z.amax(dim=1) - ground_z.amin(dim=1)) < max_ground_step
     error = asset.data.joint_pos[:, asset_cfg.joint_ids] - asset.data.default_joint_pos[:, asset_cfg.joint_ids]
-    return torch.where(still, stand_still_scale, 1.0) * torch.linalg.vector_norm(error, dim=1)
+    scale = torch.where(is_standing_command(env) & flat, stand_still_scale, 1.0)
+    return scale * torch.linalg.vector_norm(error, dim=1)
 
 
-def straight_walking_hips(
+def hip_deviation(
     env: ManagerBasedRLEnv,
-    asset_cfg: SceneEntityCfg,
     command_name: str,
-    max_lateral: float,
-    max_yaw_rate: float,
-    min_forward: float = 0.0999,
+    asset_cfg: SceneEntityCfg,
+    free_angle: float,
+    free_angle_per_speed: float,
+    yaw_arm: float = 0.2,
 ) -> torch.Tensor:
-    """Sum of the distances of the hip joints to their default angle while the robot is told to walk along x.
+    """Sum of the squared hip angles from the default pose beyond a free range, for every command, as in e24 of
+    unitree_rl_lab.
 
-    Sideways walking and turning need the hips, so the penalty fades out linearly with these commands and is zero from
-    ``max_lateral`` and ``max_yaw_rate`` on. A fade instead of a switch, because the yaw rate of the heading commands
-    approaches zero slowly. Commands without forward or backward motion are free.
+    The free range grows with the lateral speed that the command asks from the feet, where the hips have to move.
+    ``yaw_arm`` is the distance of the feet from the base center that turns the yaw rate into a lateral speed [m].
     """
-    robot = env.scene[asset_cfg.name].data
     command = env.command_manager.get_command(command_name)
-    straight = (1.0 - command[:, 1].abs() / max_lateral).clamp_min(0.0)
-    straight = straight * (1.0 - command[:, 2].abs() / max_yaw_rate).clamp_min(0.0)
-    straight = straight * (command[:, 0].abs() >= min_forward)
-    error = robot.joint_pos[:, asset_cfg.joint_ids] - robot.default_joint_pos[:, asset_cfg.joint_ids]
-    return straight * error.abs().sum(dim=1)
+    robot = env.scene[asset_cfg.name].data
+    deviation = robot.joint_pos[:, asset_cfg.joint_ids] - robot.default_joint_pos[:, asset_cfg.joint_ids]
+    free = free_angle + free_angle_per_speed * (command[:, 1].abs() + yaw_arm * command[:, 2].abs())
+    return (deviation.abs() - free.unsqueeze(1)).clamp_min(0.0).square().sum(dim=1)
 
 
 class BoundedActionRate(ManagerTermBase):
