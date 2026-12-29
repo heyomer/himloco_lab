@@ -25,26 +25,28 @@ from himloco_lab.sensors import FOOT_NAMES, Go2FootSensorCfg
 from himloco_lab.tasks.locomotion import mdp
 import himloco_lab.terrains as him_terrains
 
-# Default pose, the thighs and calves of e09 in unitree_rl_lab with vertical hips. It is the spawn pose, the zero of the
-# actions and the target of the joint_pos and hip rewards.
+# Default pose, the same as in e24 and e25 of unitree_rl_lab: vertical hips and the feet almost under the thigh joints, so
+# the front and rear feet carry nearly the same weight. It is the spawn pose, the zero of the actions and the target of
+# the joint_pos and hip rewards.
 DEFAULT_JOINT_POS = {
     ".*_hip_joint": 0.0,
-    "F[L,R]_thigh_joint": 0.78,
-    "R[L,R]_thigh_joint": 0.90,
-    ".*_calf_joint": -1.35,
+    ".*_thigh_joint": 0.72,
+    ".*_calf_joint": -1.40,
 }
-BASE_HEIGHT = 0.350
-"""Height of the base in the default pose on flat ground, from the kinematics of the robot model: 0.354 m at the front
-and 0.347 m at the rear feet. Change it together with the pose."""
+BASE_HEIGHT = 0.349
+"""Height of the base in the default pose on flat ground, from the kinematics of the robot model. Change it together with
+the pose."""
 
 # Joint dynamics of a real Go2, identified by IIT with PACE and averaged over the four legs
 # (https://github.com/iit-DLSLab/sim2real-robot-identification, robot_model/go2/isaaclab_identified_parameters.py).
+# Same motor model as e24 in unitree_rl_lab. The dry friction of the calves is lower than the 0.70 N m of IIT: with a fixed
+# 0.70 the policies relied on it to stand and swayed in MuJoCo, which has 0.20. The randomization covers both.
 # Dynamic and viscous friction need Isaac Sim 5.0 or newer.
-JOINT_FRICTION = {".*_hip_joint": 0.24, ".*_thigh_joint": 0.22, ".*_calf_joint": 0.70}
+JOINT_FRICTION = {".*_hip_joint": 0.24, ".*_thigh_joint": 0.22, ".*_calf_joint": 0.45}
 GO2_MOTORS = DelayedUnitreeActuatorCfg_Go2HV(
     joint_names_expr=[".*"],
     stiffness=25.0,
-    damping=0.5,
+    damping=1.5,  # 0.5 made the robot sway at zero command in MuJoCo
     armature={".*_hip_joint": 0.017, ".*_thigh_joint": 0.019, ".*_calf_joint": 0.036},  # kg m^2
     friction=JOINT_FRICTION,  # static, N m
     dynamic_friction=JOINT_FRICTION,  # N m
@@ -261,7 +263,8 @@ class EventCfg:
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", joint_names=".*"),
-            "friction_distribution_params": (0.8, 1.2),
+            # Also scales the viscous friction. Covers the friction of the MuJoCo model and the values of IIT.
+            "friction_distribution_params": (0.4, 1.6),
             "armature_distribution_params": (0.8, 1.2),
             "operation": "scale",
             "distribution": "uniform",
@@ -288,12 +291,12 @@ class EventCfg:
         params={
             "pose_range": {"x": (-0.5, 0.5), "y": (-0.5, 0.5), "yaw": (-math.pi, math.pi)},
             "velocity_range": {
-                "x": (0.0, 0.0),
-                "y": (0.0, 0.0),
-                "z": (0.0, 0.0),
-                "roll": (0.0, 0.0),
-                "pitch": (0.0, 0.0),
-                "yaw": (0.0, 0.0),
+                "x": (-0.5, 0.5),
+                "y": (-0.5, 0.5),
+                "z": (-0.5, 0.5),
+                "roll": (-0.5, 0.5),
+                "pitch": (-0.5, 0.5),
+                "yaw": (-0.5, 0.5),
             },
         },
     )
