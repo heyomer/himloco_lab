@@ -34,10 +34,15 @@ def test_exact_images_give_the_true_map(kind):
     truth = scene.truth(position, yaw)
     seen = observed > CFG.grid.empty
     assert seen.float().mean() > 0.05 and torch.isfinite(truth).all()
-    # Steps and bars pass through the middle of cells, everything else has to match.
-    limit = 0.02 if kind not in ("stepping_stones", "beams", "floating_boxes", "stacked_boxes") else 0.05
     assert (observed - truth)[seen].abs().median() < 0.005
-    assert (observed - truth)[seen].abs().quantile(0.8) < limit
+    # An edge can pass through a cell, and its wall is seen too. The measurement then lies between the lowest and the
+    # highest ground in the cell.
+    shifts = torch.linspace(-0.0199, 0.0199, 9)
+    inside = torch.stack([
+        scene.truth(position, yaw, scene.cells + torch.stack((x, y))) for x in shifts for y in shifts
+    ])
+    low, high = inside.amin(0) - 0.01, inside.amax(0) + 0.01
+    assert ((observed >= low) & (observed <= high))[seen].float().mean() > 0.98
 
 
 def test_positive_pitch_lowers_the_nose():

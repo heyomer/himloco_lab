@@ -23,14 +23,14 @@ class GridCfg:
 
 @dataclass(frozen=True)
 class CameraCfg:
-    """Intel RealSense D435 on the head of the Go2. Intrinsics, range and mount from sensors2heightmap-isaaclab
+    """Intel RealSense D435 on the head of the Go2. Intrinsics, range and position from sensors2heightmap-isaaclab
     (IIT, BSD-3-Clause). The 848x480 stream is decimated by 8. Set ``position`` and ``pitch`` to your own mount."""
 
     width: int = 106
     height: int = 60
     focal: float = 53.19  # px, fx = fy = 425.49 at 848x480
     position: tuple[float, float, float] = (0.33, 0.0, 0.08)  # in the base frame
-    pitch: float = radians(20.0)  # downwards
+    pitch: float = radians(40.0)  # downwards, chosen in simulation, see the README
     min_depth: float = 0.2
     max_depth: float = 3.0
     baseline: float = 0.0499
@@ -72,7 +72,7 @@ class FusionCfg:
 
     resolution: float = 0.04
     size: int = 100  # cells per side, 4 m
-    start_height: float = -0.345  # flat ground below a standing robot
+    start_height: float = -0.349  # flat ground below a standing robot
     start_variance: float = 1.0
     prior_factor: float = 0.5
     accept_factor: float = 1.5

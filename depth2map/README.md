@@ -44,7 +44,9 @@ The walk is a log of `--eval-test stairs` from `heyomer/unitree_mujoco`, branch 
 
 ### First numbers
 
-A small network (193,000 parameters, a quarter of the pixels, 500,000 frames on a CPU instead of 54 million) on the
+Made with a camera tilt of 20 degrees and 15 images per second.
+
+A small network (193,000 parameters, a quarter of the pixels, 500,000 frames on a CPU instead of 54 million) on an
 18.9 m stairs walk with steps of 8, 13 and 18 cm. Mean of three camera errors, no odometry drift, error in cm:
 
 | map | in front: mean / P95 / share below 3 cm | under the body |
@@ -66,7 +68,7 @@ git clone https://github.com/leggedrobotics/ame2_minimal
 python scripts/compare_fusion.py logs/<run>/model.pt --ame2 ame2_minimal
 ```
 
-Same small network, 32 robots on each of the 13 kinds of terrain, error in cm:
+Same small network and tilt of 20 degrees, 32 robots on each of the 13 kinds of terrain, error in cm:
 
 | map | mean | P95 | share below 3 cm | flat | edges |
 |---|---|---|---|---|---|
@@ -90,7 +92,17 @@ training of the policy, for thousands of robots at a time.
 ## Before the real robot
 
 `CameraCfg` in `depth2map/config.py` holds the intrinsics and the mount of the camera: a D435, 33 cm ahead of and 8 cm
-above the base origin, 20 degrees down. Set your own values and train again.
+above the base origin, 40 degrees down. Set your own values and train again.
+
+The tilt was chosen in simulation, before a camera was mounted. Share of the cells with a measurement in a 0.6 m wide strip
+on random terrain, and mean error of the map from the points alone on the 19 m stairs walk of the h01 policy at 10 Hz:
+
+| tilt | 0.5-0.8 m ahead | 0.8-1.2 m | 1.2-1.6 m | error in front | under the body | behind |
+|---|---|---|---|---|---|---|
+| 20 deg | 35 % | 73 % | 52 % | 3.3 cm | 3.4 cm | 3.5 cm |
+| 30 deg | 59 % | 74 % | 52 % | 2.0 cm | 2.0 cm | 2.5 cm |
+| **40 deg** | 74 % | 73 % | 49 % | 1.9 cm | 1.9 cm | 1.8 cm |
+| 45 deg | 77 % | 70 % | 43 % | 1.8 cm | 2.0 cm | 1.9 cm |
 
 ## What differs from AME-2
 

@@ -80,7 +80,7 @@ def main():
     parser.add_argument("model", type=Path)
     parser.add_argument("--log", type=Path, required=True)
     parser.add_argument("--scene", type=Path, required=True)
-    parser.add_argument("--rate", type=float, default=15.0, help="depth images per second")
+    parser.add_argument("--rate", type=float, default=10.0, help="depth images per second")
     parser.add_argument("--drift", type=float, default=0.0, help="odometry drift, m per metre walked, on x, y and z")
     parser.add_argument("--plot", type=Path, help="write a picture of the map along the walk")
     parser.add_argument("--seed", type=int, default=0)

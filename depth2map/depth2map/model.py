@@ -6,7 +6,7 @@ import torch.nn.functional as F
 
 from .config import GridCfg
 
-CENTRE = -0.345
+CENTRE = -0.349
 SCALE = 0.3
 """The network sees heights around those of a standing robot, in units of SCALE."""
 GATE_START = 4.0
