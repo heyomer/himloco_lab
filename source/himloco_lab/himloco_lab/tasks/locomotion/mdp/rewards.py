@@ -78,27 +78,42 @@ def joint_position_penalty(
     env: ManagerBasedRLEnv,
     asset_cfg: SceneEntityCfg,
     stand_still_scale: float,
-    velocity_threshold: float,
-    foot_sensor_name: str | None = None,
+    foot_sensor_name: str,
     max_ground_step: float = 0.03,
 ) -> torch.Tensor:
-    """Penalize the distance to the default pose, more while the robot stands on flat ground.
+    """Penalize the distance to the default pose, more while the robot is told to stand on flat ground.
 
-    The larger scale applies once the command is zero, the base has slowed down below ``velocity_threshold`` in vx, vy
-    and yaw rate, and the ground below the feet differs by less than ``max_ground_step``. On stairs the default pose
-    does not fit the ground, so the larger scale would push a standing robot to move its feet.
+    The larger scale does not depend on the speed of the base: in unitree_rl_lab e17 swayed just fast enough to escape it.
+    On stairs the default pose does not fit the ground and the larger scale would push a standing robot to move its feet,
+    so it only applies where the ground below the feet differs by less than ``max_ground_step``.
     """
-    # extract the used quantities (to enable type-hinting)
     asset: Articulation = env.scene[asset_cfg.name]
-    speed = torch.linalg.vector_norm(
-        torch.cat((asset.data.root_lin_vel_b[:, :2], asset.data.root_ang_vel_b[:, 2:3]), dim=1), dim=1
-    )
-    still = is_standing_command(env) & (speed < velocity_threshold)
-    if foot_sensor_name is not None:
-        ground_z = env.scene.sensors[foot_sensor_name].ground_z
-        still &= (ground_z.amax(dim=1) - ground_z.amin(dim=1)) < max_ground_step
+    ground_z = env.scene.sensors[foot_sensor_name].ground_z
+    flat = (ground_z.amax(dim=1) - ground_z.amin(dim=1)) < max_ground_step
     error = asset.data.joint_pos[:, asset_cfg.joint_ids] - asset.data.default_joint_pos[:, asset_cfg.joint_ids]
-    return torch.where(still, stand_still_scale, 1.0) * torch.linalg.vector_norm(error, dim=1)
+    scale = torch.where(is_standing_command(env) & flat, stand_still_scale, 1.0)
+    return scale * torch.linalg.vector_norm(error, dim=1)
+
+
+def hip_deviation(
+    env: ManagerBasedRLEnv,
+    command_name: str,
+    asset_cfg: SceneEntityCfg,
+    free_angle: float,
+    free_angle_per_speed: float,
+    yaw_arm: float = 0.2,
+) -> torch.Tensor:
+    """Sum of the squared hip angles from the default pose beyond a free range, for every command, as in e24 of
+    unitree_rl_lab.
+
+    The free range grows with the lateral speed that the command asks from the feet, where the hips have to move.
+    ``yaw_arm`` is the distance of the feet from the base center that turns the yaw rate into a lateral speed [m].
+    """
+    command = env.command_manager.get_command(command_name)
+    robot = env.scene[asset_cfg.name].data
+    deviation = robot.joint_pos[:, asset_cfg.joint_ids] - robot.default_joint_pos[:, asset_cfg.joint_ids]
+    free = free_angle + free_angle_per_speed * (command[:, 1].abs() + yaw_arm * command[:, 2].abs())
+    return (deviation.abs() - free.unsqueeze(1)).clamp_min(0.0).square().sum(dim=1)
 
 
 class BoundedActionRate(ManagerTermBase):
@@ -272,6 +287,69 @@ instead of avoiding a cost. They read the last step of each foot from the Go2Foo
 """
 
 
+def lin_vel_xy_error(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
+    """Distance between the commanded and the actual horizontal velocity [m/s].
+
+    Unlike exp(-error^2 / tolerance), it does not get flat close to the command.
+    """
+    command = env.command_manager.get_command(command_name)
+    return torch.linalg.vector_norm(command[:, :2] - env.scene["robot"].data.root_lin_vel_b[:, :2], dim=1)
+
+
+def ang_vel_z_error(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
+    """Distance between the commanded and the actual yaw rate [rad/s]."""
+    command = env.command_manager.get_command(command_name)
+    return (command[:, 2] - env.scene["robot"].data.root_ang_vel_b[:, 2]).abs()
+
+
+def on_flat_ground(env: ManagerBasedRLEnv, scanner_name: str, max_step: float) -> torch.Tensor:
+    """Whether the whole area of the height scanner differs by less than max_step, so also the ground ahead."""
+    heights = env.scene.sensors[scanner_name].data.ray_hits_w[..., 2]
+    return (heights.amax(dim=1) - heights.amin(dim=1)) < max_step  # False if a ray misses the ground
+
+
+def flat_lin_vel_z_l2(env: ManagerBasedRLEnv, scanner_name: str, max_step: float) -> torch.Tensor:
+    """Squared vertical speed of the base on flat ground. On stairs the base has to move up and down."""
+    vertical = env.scene["robot"].data.root_lin_vel_b[:, 2]
+    return vertical.square() * on_flat_ground(env, scanner_name, max_step)
+
+
+def flat_ang_vel_xy_l2(env: ManagerBasedRLEnv, scanner_name: str, max_step: float) -> torch.Tensor:
+    """Squared roll and pitch rate of the base on flat ground."""
+    rates = env.scene["robot"].data.root_ang_vel_b[:, :2]
+    return rates.square().sum(dim=1) * on_flat_ground(env, scanner_name, max_step)
+
+
+def flat_foot_reach(
+    env: ManagerBasedRLEnv,
+    command_name: str,
+    scanner_name: str,
+    max_step: float,
+    asset_cfg: SceneEntityCfg,
+    default_positions: list[tuple[float, float]],
+    free_distance: float,
+    free_time: float,
+) -> torch.Tensor:
+    """Squared distance that the feet go too far to the front or back on flat ground, summed over the feet [m^2].
+
+    Without it, the robot lifts its feet with the thighs, which also swings them 10 cm forward while it turns in place.
+
+    Args:
+        default_positions: x and y of each foot in the base frame in the default pose, in the order of asset_cfg.
+        free_distance: Always allowed distance from the default x [m].
+        free_time: Additional distance per speed that the command asks from the foot along x [s].
+    """
+    robot: Articulation = env.scene[asset_cfg.name]
+    offset = robot.data.body_pos_w[:, asset_cfg.body_ids] - robot.data.root_pos_w.unsqueeze(1)
+    quat = robot.data.root_quat_w.unsqueeze(1).expand(-1, offset.shape[1], -1)
+    x = math_utils.quat_apply_inverse(quat.reshape(-1, 4), offset.reshape(-1, 3)).view_as(offset)[..., 0]
+    default = torch.tensor(default_positions, device=env.device)
+    command = env.command_manager.get_command(command_name)
+    speed = (command[:, 0:1] - command[:, 2:3] * default[:, 1]).abs()
+    excess = ((x - default[:, 0]).abs() - free_distance - free_time * speed).clamp_min(0.0)
+    return excess.square().sum(dim=1) * on_flat_ground(env, scanner_name, max_step)
+
+
 def velocity_tracking(env: ManagerBasedRLEnv, command_name: str, tolerance: float) -> torch.Tensor:
     """1 for perfect tracking, 0 for standing still under a clear command, always 0 for a standing command.
 
@@ -282,9 +360,10 @@ def velocity_tracking(env: ManagerBasedRLEnv, command_name: str, tolerance: floa
     robot = env.scene["robot"].data
     xy_error = torch.linalg.vector_norm(command[:, :2] - robot.root_lin_vel_b[:, :2], dim=1)
     yaw_error = (command[:, 2] - robot.root_ang_vel_b[:, 2]).abs()
-    # The floors keep the natural sway of the base from dominating small commands.
-    xy_scale = torch.linalg.vector_norm(command[:, :2], dim=1).clamp_min(0.15)
-    yaw_scale = command[:, 2].abs().clamp_min(0.2)
+    # The floors keep the natural sway of the base from dominating small commands. With 0.2 for yaw, the sway of the base
+    # and not the speed decided the score in half of the time.
+    xy_scale = torch.linalg.vector_norm(command[:, :2], dim=1).clamp_min(0.2)
+    yaw_scale = command[:, 2].abs().clamp_min(0.5)
     relative = (1.0 - torch.maximum(xy_error / xy_scale, yaw_error / yaw_scale)).clamp_min(0.0)
     absolute = torch.exp(-torch.maximum(xy_error, yaw_error).square() / tolerance)
     return torch.minimum(relative, absolute) * ~is_standing_command(env, command_name)
@@ -354,6 +433,34 @@ class soft_landing(ManagerTermBase):
 
     def reset(self, env_ids=None):
         self._env.extras["log"].update(self._diagnostics)
+
+
+def _step_excess(
+    sensor: Go2FootSensor, value: torch.Tensor, free: float, full: float, max_interval: float
+) -> torch.Tensor:
+    """0 up to free, 1 from full on and linear in between, for the last step of each foot, averaged over the feet."""
+    excess = ((value - free) / (full - free)).clamp(0.0, 1.0)
+    return (excess * (sensor.step_age <= max_interval)).mean(dim=1)
+
+
+def landing_speed_penalty(
+    env: ManagerBasedRLEnv, sensor_name: str, free: float, full: float, max_interval: float
+) -> torch.Tensor:
+    """Landing speed of the last step above free, from 0 to 1, as in e27 of unitree_rl_lab.
+
+    Does not depend on velocity tracking. It is capped, so that even the hardest steps cost less than standing still
+    loses.
+    """
+    sensor: Go2FootSensor = env.scene.sensors[sensor_name]
+    return _step_excess(sensor, sensor.landing_speed, free, full, max_interval)
+
+
+def impact_force_penalty(
+    env: ManagerBasedRLEnv, sensor_name: str, free: float, full: float, max_interval: float
+) -> torch.Tensor:
+    """Peak impact force of the last step above free, from 0 to 1. Capped like landing_speed_penalty."""
+    sensor: Go2FootSensor = env.scene.sensors[sensor_name]
+    return _step_excess(sensor, sensor.impact_force, free, full, max_interval)
 
 
 """

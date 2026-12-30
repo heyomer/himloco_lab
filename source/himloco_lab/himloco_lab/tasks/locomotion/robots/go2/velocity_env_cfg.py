@@ -17,6 +17,7 @@ from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR, ISAACLAB_NUCLEUS_DIR
 from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
+from isaaclab.utils.noise import GaussianNoiseCfg, NoiseModelWithAdditiveBiasCfg
 
 from himloco_lab.assets.unitree import UNITREE_GO2_CFG as ROBOT_CFG
 from himloco_lab.assets.unitree_actuators import DelayedUnitreeActuatorCfg_Go2HV
@@ -24,31 +25,49 @@ from himloco_lab.sensors import FOOT_NAMES, Go2FootSensorCfg
 from himloco_lab.tasks.locomotion import mdp
 import himloco_lab.terrains as him_terrains
 
-# Default pose with the base 345 mm above the ground, close to its mean height while walking (e09 in unitree_rl_lab).
-# It is the spawn pose, the zero of the actions and the target of the joint_pos reward.
+# Default pose, the same as in e24 and e25 of unitree_rl_lab: vertical hips and the feet almost under the thigh joints, so
+# the front and rear feet carry nearly the same weight. It is the spawn pose, the zero of the actions and the target of
+# the joint_pos and hip rewards.
 DEFAULT_JOINT_POS = {
-    ".*L_hip_joint": 0.05,
-    ".*R_hip_joint": -0.05,
-    "F[L,R]_thigh_joint": 0.78,
-    "R[L,R]_thigh_joint": 0.90,
-    ".*_calf_joint": -1.35,
+    ".*_hip_joint": 0.0,
+    ".*_thigh_joint": 0.72,
+    ".*_calf_joint": -1.40,
 }
-BASE_HEIGHT = 0.345
+BASE_HEIGHT = 0.349
+"""Height of the base in the default pose on flat ground, from the kinematics of the robot model. Change it together with
+the pose."""
 
 # Joint dynamics of a real Go2, identified by IIT with PACE and averaged over the four legs
 # (https://github.com/iit-DLSLab/sim2real-robot-identification, robot_model/go2/isaaclab_identified_parameters.py).
+# Same motor model as e24 in unitree_rl_lab. The dry friction of the calves is lower than the 0.70 N m of IIT: with a fixed
+# 0.70 the policies relied on it to stand and swayed in MuJoCo, which has 0.20. The randomization covers both.
 # Dynamic and viscous friction need Isaac Sim 5.0 or newer.
-JOINT_FRICTION = {".*_hip_joint": 0.24, ".*_thigh_joint": 0.22, ".*_calf_joint": 0.70}
+JOINT_FRICTION = {".*_hip_joint": 0.24, ".*_thigh_joint": 0.22, ".*_calf_joint": 0.45}
 GO2_MOTORS = DelayedUnitreeActuatorCfg_Go2HV(
     joint_names_expr=[".*"],
     stiffness=25.0,
-    damping=0.5,
+    damping=1.5,  # 0.5 made the robot sway at zero command in MuJoCo
     armature={".*_hip_joint": 0.017, ".*_thigh_joint": 0.019, ".*_calf_joint": 0.036},  # kg m^2
     friction=JOINT_FRICTION,  # static, N m
     dynamic_friction=JOINT_FRICTION,  # N m
     viscous_friction={".*_hip_joint": 0.22, ".*_thigh_joint": 0.24, ".*_calf_joint": 0.20},  # N m s/rad
-    max_delay=3,  # physics steps, so 0 to 15 ms
+    # The linkage of the calf, 45.43 / 23.7 N m in the MuJoCo model of Unitree: up to 44.9 N m and 15.7 rad/s.
+    gear_ratio={".*_hip_joint": 1.0, ".*_thigh_joint": 1.0, ".*_calf_joint": 1.917},
+    max_delay=1,  # physics steps, so 0 or 5 ms, as identified by IIT
 )
+
+
+def noise_with_offset(limit: float, offset_std: float) -> NoiseModelWithAdditiveBiasCfg:
+    """Uniform noise at every step plus an offset that stays the same for the whole episode, one per component.
+
+    The offset stands for an encoder zero or an IMU mount that is slightly off.
+    """
+    return NoiseModelWithAdditiveBiasCfg(
+        noise_cfg=Unoise(n_min=-limit, n_max=limit),
+        bias_noise_cfg=GaussianNoiseCfg(mean=0.0, std=offset_std, operation="abs"),
+        sample_bias_per_component=True,
+    )
+
 
 STEPS_PER_ITERATION = 100
 """num_steps_per_env of the runner, to give the curriculum in iterations."""
@@ -72,8 +91,8 @@ TERRAIN_CFG = terrain_gen.TerrainGeneratorCfg(
     difficulty_range=(0.0, 1.0),
     use_cache=False,  # the cache does not notice changes of the terrain functions
     sub_terrains={
-        # -- continuous ground, 25%
-        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=0.05),
+        # -- continuous ground, 35%
+        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=0.15),
         "rough": him_terrains.HfPyramidSlopeWithNoiseCfg(
             proportion=0.05,
             slope_range=(0.0, 0.0),
@@ -104,9 +123,9 @@ TERRAIN_CFG = terrain_gen.TerrainGeneratorCfg(
             downsampled_scale=0.2,
             inverted=True,
         ),
-        # -- stairs, 35%
-        "stairs_down": him_terrains.MeshRandomStairsTerrainCfg(proportion=0.175, **STAIRS),
-        "stairs_up": him_terrains.MeshRandomStairsTerrainCfg(proportion=0.175, inverted=True, **STAIRS),
+        # -- stairs, 30%
+        "stairs_down": him_terrains.MeshRandomStairsTerrainCfg(proportion=0.15, **STAIRS),
+        "stairs_up": him_terrains.MeshRandomStairsTerrainCfg(proportion=0.15, inverted=True, **STAIRS),
         # -- height differences, 25%
         "platform": terrain_gen.MeshBoxTerrainCfg(proportion=0.05, box_height_range=(0.05, 0.25), platform_width=2.5),
         "pit": terrain_gen.MeshPitTerrainCfg(proportion=0.05, pit_depth_range=(0.05, 0.25), platform_width=2.5),
@@ -123,8 +142,8 @@ TERRAIN_CFG = terrain_gen.TerrainGeneratorCfg(
         "thresholds": terrain_gen.MeshRailsTerrainCfg(
             proportion=0.05, rail_thickness_range=(0.05, 0.15), rail_height_range=(0.03, 0.12), platform_width=2.0
         ),
-        # -- all of the above in one tile, 15%
-        "mixed": him_terrains.HfMixedRingsTerrainCfg(proportion=0.15, max_slope=0.42, noise_range=(0.01, 0.04), **STAIRS),
+        # -- all of the above in one tile, 10%
+        "mixed": him_terrains.HfMixedRingsTerrainCfg(proportion=0.10, max_slope=0.42, noise_range=(0.01, 0.04), **STAIRS),
     },
 )
 # Terrain on which a robot has to keep up with the command before the velocity limits rise.
@@ -205,6 +224,7 @@ class EventCfg:
             "dynamic_friction_range": (0.2, 1.25),
             "restitution_range": (0.0, 0.0),
             "num_buckets": 64,
+            "make_consistent": True,  # dynamic friction at most as high as static friction
         },
     )
 
@@ -213,17 +233,29 @@ class EventCfg:
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names="base"),
-            "mass_distribution_params": (-1.0, 2.0),
+            "mass_distribution_params": (-1.0, 3.0),  # kg
             "operation": "add",
         },
     )
-    
+
+    # Without the base: this function starts from the default masses and would undo the term above.
+    scale_leg_masses = EventTerm(
+        func=mdp.randomize_rigid_body_mass,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=[".*_hip", ".*_thigh", ".*_calf", ".*_foot"]),
+            "mass_distribution_params": (0.9, 1.1),
+            "operation": "scale",
+        },
+    )
+
+    # Less to the side, where the robot could only balance the offset with its hips.
     randomize_rigid_body_com = EventTerm(
         func=mdp.randomize_rigid_body_com,
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names="base"),
-            "com_range": {"x": (-0.05, 0.05), "y": (-0.05, 0.05), "z": (-0.05, 0.05)},
+            "com_range": {"x": (-0.03, 0.03), "y": (-0.02, 0.02), "z": (-0.03, 0.03)},
         },
     )
 
@@ -233,7 +265,8 @@ class EventCfg:
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", joint_names=".*"),
-            "friction_distribution_params": (0.8, 1.2),
+            # Also scales the viscous friction. Covers the friction of the MuJoCo model and the values of IIT.
+            "friction_distribution_params": (0.4, 1.6),
             "armature_distribution_params": (0.8, 1.2),
             "operation": "scale",
             "distribution": "uniform",
@@ -258,24 +291,25 @@ class EventCfg:
         func=mdp.reset_root_state_uniform,
         mode="reset",
         params={
-            "pose_range": {"x": (-0.5, 0.5), "y": (-0.5, 0.5), "yaw": (0.0, 0.0)},
+            "pose_range": {"x": (-0.5, 0.5), "y": (-0.5, 0.5), "yaw": (-math.pi, math.pi)},
             "velocity_range": {
-                "x": (0.0, 0.0),
-                "y": (0.0, 0.0),
-                "z": (0.0, 0.0),
-                "roll": (0.0, 0.0),
-                "pitch": (0.0, 0.0),
-                "yaw": (0.0, 0.0),
+                "x": (-0.5, 0.5),
+                "y": (-0.5, 0.5),
+                "z": (-0.5, 0.5),
+                "roll": (-0.5, 0.5),
+                "pitch": (-0.5, 0.5),
+                "yaw": (-0.5, 0.5),
             },
         },
     )
 
     reset_robot_joints = EventTerm(
-        func=mdp.reset_joints_by_scale,
+        # An offset, because a scale would leave the hips at their default of zero.
+        func=mdp.reset_joints_by_offset,
         mode="reset",
         params={
-            "position_range": (0.5, 1.5),
-            "velocity_range": (0, 0),
+            "position_range": (-0.2, 0.2),  # rad
+            "velocity_range": (0.0, 0.0),
         },
     )
 
@@ -294,9 +328,15 @@ class EventCfg:
     push_robot = EventTerm(
         func=mdp.push_by_setting_velocity,
         mode="interval",
-        interval_range_s=(16.0, 16.0),
+        interval_range_s=(10.0, 15.0),
         params={
-            "velocity_range": {"x": (-1, 1), "y": (-1, 1)},
+            "velocity_range": {
+                "x": (-1.0, 1.0),
+                "y": (-1.0, 1.0),
+                "roll": (-0.5, 0.5),
+                "pitch": (-0.5, 0.5),
+                "yaw": (-0.5, 0.5),
+            },
             "asset_cfg": SceneEntityCfg("robot", body_names="base"),
         },
     )
@@ -342,8 +382,8 @@ class ObservationsCfg:
             func=mdp.generated_commands, clip=(-100, 100), params={"command_name": "base_velocity"}
         )
         base_ang_vel = ObsTerm(func=mdp.base_ang_vel, scale=0.25, clip=(-100, 100), noise=Unoise(n_min=-0.2, n_max=0.2))
-        projected_gravity = ObsTerm(func=mdp.projected_gravity, clip=(-100, 100), noise=Unoise(n_min=-0.05, n_max=0.05))
-        joint_pos_rel = ObsTerm(func=mdp.joint_pos_rel, clip=(-100, 100), noise=Unoise(n_min=-0.01, n_max=0.01))
+        projected_gravity = ObsTerm(func=mdp.projected_gravity, clip=(-100, 100), noise=noise_with_offset(0.05, 0.01))
+        joint_pos_rel = ObsTerm(func=mdp.joint_pos_rel, clip=(-100, 100), noise=noise_with_offset(0.01, 0.01))
         joint_vel_rel = ObsTerm(
             func=mdp.joint_vel_rel, scale=0.05, clip=(-100, 100), noise=Unoise(n_min=-1.5, n_max=1.5)
         )
@@ -377,6 +417,9 @@ class ObservationsCfg:
 
         def __post_init__(self):
             self.enable_corruption = True
+            # The critic and the estimator targets see the noise, but not the sensor offsets of the policy.
+            self.projected_gravity.noise = self.projected_gravity.noise.noise_cfg
+            self.joint_pos_rel.noise = self.joint_pos_rel.noise.noise_cfg
 
     # privileged observations
     critic: CriticCfg = CriticCfg()
@@ -386,17 +429,26 @@ class ObservationsCfg:
 class RewardsCfg:
     """Reward terms for the MDP."""
 
-    # -- task. The tolerance (std squared) shrinks from 0.25 to 0.10, see the curriculum.
+    # -- task. A tolerance (std squared) of 0.10 did not improve the tracking in unitree_rl_lab.
     track_lin_vel_xy = RewTerm(
         func=mdp.track_lin_vel_xy_exp, weight=1.5, params={"command_name": "base_velocity", "std": math.sqrt(0.25)}
     )
     track_ang_vel_z = RewTerm(
         func=mdp.track_ang_vel_z_exp, weight=1.0, params={"command_name": "base_velocity", "std": math.sqrt(0.25)}
     )
+    # The first h01 run walked at only 82 % of the commanded speed. The score above hardly changes for small errors.
+    lin_vel_xy_error = RewTerm(func=mdp.lin_vel_xy_error, weight=-2.0, params={"command_name": "base_velocity"})
+    ang_vel_z_error = RewTerm(func=mdp.ang_vel_z_error, weight=-2.0, params={"command_name": "base_velocity"})
 
-    # -- base
+    # -- base. On flat ground the weights add up to -10 and -0.5, as in e27 of unitree_rl_lab.
     base_linear_velocity = RewTerm(func=mdp.lin_vel_z_l2, weight=-2.0)
     base_angular_velocity = RewTerm(func=mdp.ang_vel_xy_l2, weight=-0.05)
+    flat_base_linear_velocity = RewTerm(
+        func=mdp.flat_lin_vel_z_l2, weight=-8.0, params={"scanner_name": "height_scanner", "max_step": 0.03}
+    )
+    flat_base_angular_velocity = RewTerm(
+        func=mdp.flat_ang_vel_xy_l2, weight=-0.45, params={"scanner_name": "height_scanner", "max_step": 0.03}
+    )
     flat_orientation_l2 = RewTerm(func=mdp.flat_orientation_l2, weight=-0.2)
     base_height_l2 = RewTerm(
         func=mdp.base_height,
@@ -415,16 +467,25 @@ class RewardsCfg:
         weight=-0.1,
         params={
             "asset_cfg": SceneEntityCfg("robot", joint_names=".*"),
-            "stand_still_scale": 5.0,
-            "velocity_threshold": 0.1,
+            "stand_still_scale": 35.0,  # -3.5 in total, as in e18 of unitree_rl_lab
             "foot_sensor_name": "contact_forces",
+        },
+    )
+    hip_deviation = RewTerm(
+        func=mdp.hip_deviation,
+        weight=-5.0,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": SceneEntityCfg("robot", joint_names=".*_hip_joint"),
+            "free_angle": 0.05,  # rad
+            "free_angle_per_speed": 0.4,  # rad per m/s
         },
     )
 
     # -- feet
     foot_lift = RewTerm(
         func=mdp.foot_lift,
-        weight=0.5,
+        weight=1.5,  # with 0.5 the robots of unitree_rl_lab lifted their feet only 10 to 15 mm
         params={
             "sensor_name": "contact_forces",
             "command_name": "base_velocity",
@@ -435,7 +496,7 @@ class RewardsCfg:
     )
     soft_landing = RewTerm(
         func=mdp.soft_landing,
-        weight=1.0,
+        weight=1.5,
         params={
             "sensor_name": "contact_forces",
             "command_name": "base_velocity",
@@ -446,13 +507,63 @@ class RewardsCfg:
     )
     soft_impact = RewTerm(
         func=mdp.soft_impact,
-        weight=1.0,
+        weight=1.5,
         params={
             "sensor_name": "contact_forces",
             "command_name": "base_velocity",
             "tolerance": 0.25,
             "force_scale": 60.0,  # peak force of the first 30 ms that halves the score (N)
             "max_interval": 0.75,
+        },
+    )
+    # Without these two, the stronger foot_lift made the robot of e24 in unitree_rl_lab drop its feet. The curriculum
+    # raises them from zero, because here the robot has to learn to walk first.
+    landing_speed_penalty = RewTerm(
+        func=mdp.landing_speed_penalty,
+        weight=-0.5,
+        params={
+            "sensor_name": "contact_forces",
+            "free": 0.2,  # no penalty below (m/s)
+            "full": 0.8,  # full penalty from here on (m/s)
+            "max_interval": 0.75,
+        },
+    )
+    impact_force_penalty = RewTerm(
+        func=mdp.impact_force_penalty,
+        weight=-0.5,
+        params={
+            "sensor_name": "contact_forces",
+            "free": 60.0,  # no penalty below (N)
+            "full": 300.0,  # full penalty from here on (N)
+            "max_interval": 0.75,
+        },
+    )
+    feet_air_time = RewTerm(
+        func=mdp.feet_air_time,
+        weight=0.1,
+        params={
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot"),
+            "command_name": "base_velocity",
+            "threshold": 0.5,
+        },
+    )
+    air_time_variance = RewTerm(
+        func=mdp.air_time_variance_penalty,
+        weight=-1.0,
+        params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot")},
+    )
+    flat_foot_reach = RewTerm(
+        func=mdp.flat_foot_reach,
+        weight=-100.0,
+        params={
+            "command_name": "base_velocity",
+            "scanner_name": "height_scanner",
+            "max_step": 0.03,
+            "asset_cfg": SceneEntityCfg("robot", body_names=FOOT_NAMES, preserve_order=True),
+            # In the default pose, in the order of FOOT_NAMES (m).
+            "default_positions": [(0.187, 0.142), (0.187, -0.142), (-0.200, 0.142), (-0.200, -0.142)],
+            "free_distance": 0.04,
+            "free_time": 0.2,
         },
     )
     stand_contact = RewTerm(
@@ -465,7 +576,7 @@ class RewardsCfg:
     )
     feet_slide = RewTerm(
         func=mdp.feet_slide,
-        weight=-0.1,
+        weight=-0.25,
         params={
             # The same order in both, as each velocity is multiplied by the contact of the same foot.
             "asset_cfg": SceneEntityCfg("robot", body_names=FOOT_NAMES, preserve_order=True),
@@ -524,15 +635,12 @@ class CurriculumCfg:
             "interval": 1000,  # environment steps, so 10 iterations
         },
     )
-    tracking_tolerance = CurrTerm(
-        func=mdp.tracking_tolerance,
+    landing_penalties = CurrTerm(
+        func=mdp.reward_weight_ramp,
         params={
-            "std_terms": ["track_lin_vel_xy", "track_ang_vel_z"],
-            "tolerance_terms": ["foot_lift", "soft_landing", "soft_impact"],
-            "start": 0.25,
-            "end": 0.10,
-            "start_step": 500 * STEPS_PER_ITERATION,
-            "end_step": 2000 * STEPS_PER_ITERATION,
+            "term_names": ["landing_speed_penalty", "impact_force_penalty"],
+            "start_step": 2000 * STEPS_PER_ITERATION,
+            "end_step": 4000 * STEPS_PER_ITERATION,
         },
     )
 

@@ -141,7 +141,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: HIMOnPolicyRunnerCfg):
         print(f"[INFO]: Loading model checkpoint from: {resume_path}")
         # load previously trained model
         runner.load(resume_path)
-        # continue the tracking tolerance where it stopped (terrain levels and velocity limits start again)
+        # continue the ramp of the landing penalties where it stopped (terrain levels and velocity limits start again)
         env.unwrapped.common_step_counter = runner.current_learning_iteration * agent_cfg.num_steps_per_env
 
     # dump the configuration into log-directory
