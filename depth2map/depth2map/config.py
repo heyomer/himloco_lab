@@ -30,7 +30,7 @@ class CameraCfg:
     height: int = 60
     focal: float = 53.19  # px, fx = fy = 425.49 at 848x480
     position: tuple[float, float, float] = (0.33, 0.0, 0.08)  # in the base frame
-    pitch: float = radians(40.0)  # downwards, chosen in simulation, see the README
+    pitch: float = radians(30.0)  # downwards, as in other work with the Go2, see the README
     min_depth: float = 0.2
     max_depth: float = 3.0
     baseline: float = 0.0499

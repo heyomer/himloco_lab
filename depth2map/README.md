@@ -92,16 +92,28 @@ training of the policy, for thousands of robots at a time.
 ## Before the real robot
 
 `CameraCfg` in `depth2map/config.py` holds the intrinsics and the mount of the camera: a D435, 33 cm ahead of and 8 cm
-above the base origin, 40 degrees down. Set your own values and train again.
+above the base origin, 30 degrees down. Set your own values and train again.
 
-The tilt was chosen in simulation, before a camera was mounted. Share of the cells with a measurement in a 0.6 m wide strip
+The tilt was chosen before a camera was mounted, from published work with small quadrupeds:
+
+| work | robot | tilt downwards |
+|---|---|---|
+| PROOF (arXiv 2611.18305), D435 at (0.335, 0.015, 0.088) m | Go2 | 30 deg, randomized by 8 deg |
+| mixture of experts (arXiv 2604.19344) | Go2 | 23 deg |
+| Robot Parkour Learning, public code | Go2 | 21 to 25 deg |
+| Robot Parkour Learning, public code | Go1 | 29 to 31 deg |
+| Keeping Jerk in Check (arXiv 2606.19633) | Go1 | about 30 deg |
+| Robot Parkour Learning, public code | A1 | 0 to 5 deg |
+| Extreme Parkour, public code | A1 | -5 to 5 deg |
+
+START and PIE (both Lite3) do not give their angle. Our own check in simulation: share of the cells with a measurement in a 0.6 m wide strip
 on random terrain, and mean error of the map from the points alone on the 19 m stairs walk of the h01 policy at 10 Hz:
 
 | tilt | 0.5-0.8 m ahead | 0.8-1.2 m | 1.2-1.6 m | error in front | under the body | behind |
 |---|---|---|---|---|---|---|
 | 20 deg | 35 % | 73 % | 52 % | 3.3 cm | 3.4 cm | 3.5 cm |
-| 30 deg | 59 % | 74 % | 52 % | 2.0 cm | 2.0 cm | 2.5 cm |
-| **40 deg** | 74 % | 73 % | 49 % | 1.9 cm | 1.9 cm | 1.8 cm |
+| **30 deg** | 59 % | 74 % | 52 % | 2.0 cm | 2.0 cm | 2.5 cm |
+| 40 deg | 74 % | 73 % | 49 % | 1.9 cm | 1.9 cm | 1.8 cm |
 | 45 deg | 77 % | 70 % | 43 % | 1.8 cm | 2.0 cm | 1.9 cm |
 
 ## What differs from AME-2
