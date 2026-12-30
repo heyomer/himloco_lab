@@ -91,8 +91,8 @@ TERRAIN_CFG = terrain_gen.TerrainGeneratorCfg(
     difficulty_range=(0.0, 1.0),
     use_cache=False,  # the cache does not notice changes of the terrain functions
     sub_terrains={
-        # -- continuous ground, 25%
-        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=0.05),
+        # -- continuous ground, 35%
+        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=0.15),
         "rough": him_terrains.HfPyramidSlopeWithNoiseCfg(
             proportion=0.05,
             slope_range=(0.0, 0.0),
@@ -123,9 +123,9 @@ TERRAIN_CFG = terrain_gen.TerrainGeneratorCfg(
             downsampled_scale=0.2,
             inverted=True,
         ),
-        # -- stairs, 35%
-        "stairs_down": him_terrains.MeshRandomStairsTerrainCfg(proportion=0.175, **STAIRS),
-        "stairs_up": him_terrains.MeshRandomStairsTerrainCfg(proportion=0.175, inverted=True, **STAIRS),
+        # -- stairs, 30%
+        "stairs_down": him_terrains.MeshRandomStairsTerrainCfg(proportion=0.15, **STAIRS),
+        "stairs_up": him_terrains.MeshRandomStairsTerrainCfg(proportion=0.15, inverted=True, **STAIRS),
         # -- height differences, 25%
         "platform": terrain_gen.MeshBoxTerrainCfg(proportion=0.05, box_height_range=(0.05, 0.25), platform_width=2.5),
         "pit": terrain_gen.MeshPitTerrainCfg(proportion=0.05, pit_depth_range=(0.05, 0.25), platform_width=2.5),
@@ -142,8 +142,8 @@ TERRAIN_CFG = terrain_gen.TerrainGeneratorCfg(
         "thresholds": terrain_gen.MeshRailsTerrainCfg(
             proportion=0.05, rail_thickness_range=(0.05, 0.15), rail_height_range=(0.03, 0.12), platform_width=2.0
         ),
-        # -- all of the above in one tile, 15%
-        "mixed": him_terrains.HfMixedRingsTerrainCfg(proportion=0.15, max_slope=0.42, noise_range=(0.01, 0.04), **STAIRS),
+        # -- all of the above in one tile, 10%
+        "mixed": him_terrains.HfMixedRingsTerrainCfg(proportion=0.10, max_slope=0.42, noise_range=(0.01, 0.04), **STAIRS),
     },
 )
 # Terrain on which a robot has to keep up with the command before the velocity limits rise.
@@ -436,10 +436,19 @@ class RewardsCfg:
     track_ang_vel_z = RewTerm(
         func=mdp.track_ang_vel_z_exp, weight=1.0, params={"command_name": "base_velocity", "std": math.sqrt(0.25)}
     )
+    # The first h01 run walked at only 82 % of the commanded speed. The score above hardly changes for small errors.
+    lin_vel_xy_error = RewTerm(func=mdp.lin_vel_xy_error, weight=-1.0, params={"command_name": "base_velocity"})
+    ang_vel_z_error = RewTerm(func=mdp.ang_vel_z_error, weight=-0.5, params={"command_name": "base_velocity"})
 
-    # -- base
+    # -- base. On flat ground the weights add up to -10 and -0.5, as in e27 of unitree_rl_lab.
     base_linear_velocity = RewTerm(func=mdp.lin_vel_z_l2, weight=-2.0)
     base_angular_velocity = RewTerm(func=mdp.ang_vel_xy_l2, weight=-0.05)
+    flat_base_linear_velocity = RewTerm(
+        func=mdp.flat_lin_vel_z_l2, weight=-8.0, params={"scanner_name": "height_scanner", "max_step": 0.03}
+    )
+    flat_base_angular_velocity = RewTerm(
+        func=mdp.flat_ang_vel_xy_l2, weight=-0.45, params={"scanner_name": "height_scanner", "max_step": 0.03}
+    )
     flat_orientation_l2 = RewTerm(func=mdp.flat_orientation_l2, weight=-0.2)
     base_height_l2 = RewTerm(
         func=mdp.base_height,

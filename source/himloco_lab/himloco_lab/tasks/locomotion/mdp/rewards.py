@@ -287,6 +287,39 @@ instead of avoiding a cost. They read the last step of each foot from the Go2Foo
 """
 
 
+def lin_vel_xy_error(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
+    """Distance between the commanded and the actual horizontal velocity [m/s].
+
+    Unlike exp(-error^2 / tolerance), it does not get flat close to the command.
+    """
+    command = env.command_manager.get_command(command_name)
+    return torch.linalg.vector_norm(command[:, :2] - env.scene["robot"].data.root_lin_vel_b[:, :2], dim=1)
+
+
+def ang_vel_z_error(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
+    """Distance between the commanded and the actual yaw rate [rad/s]."""
+    command = env.command_manager.get_command(command_name)
+    return (command[:, 2] - env.scene["robot"].data.root_ang_vel_b[:, 2]).abs()
+
+
+def on_flat_ground(env: ManagerBasedRLEnv, scanner_name: str, max_step: float) -> torch.Tensor:
+    """Whether the whole area of the height scanner differs by less than max_step, so also the ground ahead."""
+    heights = env.scene.sensors[scanner_name].data.ray_hits_w[..., 2]
+    return (heights.amax(dim=1) - heights.amin(dim=1)) < max_step  # False if a ray misses the ground
+
+
+def flat_lin_vel_z_l2(env: ManagerBasedRLEnv, scanner_name: str, max_step: float) -> torch.Tensor:
+    """Squared vertical speed of the base on flat ground. On stairs the base has to move up and down."""
+    vertical = env.scene["robot"].data.root_lin_vel_b[:, 2]
+    return vertical.square() * on_flat_ground(env, scanner_name, max_step)
+
+
+def flat_ang_vel_xy_l2(env: ManagerBasedRLEnv, scanner_name: str, max_step: float) -> torch.Tensor:
+    """Squared roll and pitch rate of the base on flat ground."""
+    rates = env.scene["robot"].data.root_ang_vel_b[:, :2]
+    return rates.square().sum(dim=1) * on_flat_ground(env, scanner_name, max_step)
+
+
 def velocity_tracking(env: ManagerBasedRLEnv, command_name: str, tolerance: float) -> torch.Tensor:
     """1 for perfect tracking, 0 for standing still under a clear command, always 0 for a standing command.
 
@@ -297,9 +330,10 @@ def velocity_tracking(env: ManagerBasedRLEnv, command_name: str, tolerance: floa
     robot = env.scene["robot"].data
     xy_error = torch.linalg.vector_norm(command[:, :2] - robot.root_lin_vel_b[:, :2], dim=1)
     yaw_error = (command[:, 2] - robot.root_ang_vel_b[:, 2]).abs()
-    # The floors keep the natural sway of the base from dominating small commands.
-    xy_scale = torch.linalg.vector_norm(command[:, :2], dim=1).clamp_min(0.15)
-    yaw_scale = command[:, 2].abs().clamp_min(0.2)
+    # The floors keep the natural sway of the base from dominating small commands. With 0.2 for yaw, the sway of the base
+    # and not the speed decided the score in half of the time.
+    xy_scale = torch.linalg.vector_norm(command[:, :2], dim=1).clamp_min(0.2)
+    yaw_scale = command[:, 2].abs().clamp_min(0.5)
     relative = (1.0 - torch.maximum(xy_error / xy_scale, yaw_error / yaw_scale)).clamp_min(0.0)
     absolute = torch.exp(-torch.maximum(xy_error, yaw_error).square() / tolerance)
     return torch.minimum(relative, absolute) * ~is_standing_command(env, command_name)

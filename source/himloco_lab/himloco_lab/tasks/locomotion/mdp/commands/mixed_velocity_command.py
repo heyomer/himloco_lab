@@ -132,9 +132,9 @@ class MixedVelocityCommandCfg(UniformVelocityCommandCfg):
 
     stand: float = 0.10
     turn: float = 0.20
-    heading: float = 0.35
-    arc: float = 0.20
-    omni: float = 0.15
+    heading: float = 0.30
+    arc: float = 0.10
+    omni: float = 0.30
     """Shares of the five kinds of commands."""
 
     min_speed: float = 0.1
