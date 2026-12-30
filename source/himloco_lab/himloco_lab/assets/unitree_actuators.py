@@ -48,6 +48,10 @@ class UnitreeActuator(IdealPDActuator):
         self._effort_y2 = torch.tensor(cfg.Y2, dtype=self.computed_effort.dtype, device=self.computed_effort.device)
         self._velocity_x1 = torch.tensor(cfg.X1, dtype=self.computed_effort.dtype, device=self.computed_effort.device)
         self._velocity_x2 = torch.tensor(cfg.X2, dtype=self.computed_effort.dtype, device=self.computed_effort.device)
+        # The curve holds for the motor. A linkage multiplies the torque at the joint and divides its speed.
+        gear = self._parse_joint_parameter(cfg.gear_ratio, 1.0)
+        self._effort_y1, self._effort_y2 = self._effort_y1 * gear, self._effort_y2 * gear
+        self._velocity_x1, self._velocity_x2 = self._velocity_x1 / gear, self._velocity_x2 / gear
 
     def compute(
         self, control_action: ArticulationActions, joint_pos: torch.Tensor, joint_vel: torch.Tensor
@@ -92,6 +96,9 @@ class UnitreeActuatorCfg(IdealPDActuatorCfg):
 
     Y2: float = MISSING
     """Peak Torque Test(Torque and Speed in the Opposite Direction) Unit: N*m"""
+
+    gear_ratio: float | dict[str, float] = 1.0
+    """Extra ratio between the motor of the curve and the joint, for all joints or by joint name expression."""
 
 
 @configclass

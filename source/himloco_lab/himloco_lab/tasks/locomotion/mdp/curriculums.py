@@ -144,25 +144,20 @@ class command_limits(ManagerTermBase):
         return {"vx": term.vx_limit, "yaw": term.yaw_limit}
 
 
-def tracking_tolerance(
-    env: ManagerBasedRLEnv,
-    env_ids: Sequence[int],
-    std_terms: list[str],
-    tolerance_terms: list[str],
-    start: float,
-    end: float,
-    start_step: int,
-    end_step: int,
-) -> float:
-    """Tighten the velocity tolerance in exp(-error^2 / tolerance) linearly from start to end.
+class reward_weight_ramp(ManagerTermBase):
+    """Raise the weights of some rewards linearly from zero to their configured values.
 
-    Steps are environment steps, so iterations times num_steps_per_env. ``std_terms`` are the tracking rewards of
-    Isaac Lab, which take the square root, and ``tolerance_terms`` the rewards that are multiplied by tracking.
+    Steps are environment steps, so iterations times num_steps_per_env. Returns the share of the final weights.
     """
-    progress = min(max((env.common_step_counter - start_step) / (end_step - start_step), 0.0), 1.0)
-    tolerance = start + progress * (end - start)
-    for name in std_terms:
-        env.reward_manager.get_term_cfg(name).params["std"] = tolerance**0.5
-    for name in tolerance_terms:
-        env.reward_manager.get_term_cfg(name).params["tolerance"] = tolerance
-    return tolerance
+
+    def __init__(self, cfg: CurriculumTermCfg, env: ManagerBasedRLEnv):
+        super().__init__(cfg, env)
+        self._weights = {name: env.reward_manager.get_term_cfg(name).weight for name in cfg.params["term_names"]}
+
+    def __call__(
+        self, env: ManagerBasedRLEnv, env_ids: Sequence[int], term_names: list[str], start_step: int, end_step: int
+    ) -> float:
+        share = min(max((env.common_step_counter - start_step) / (end_step - start_step), 0.0), 1.0)
+        for name in term_names:
+            env.reward_manager.get_term_cfg(name).weight = share * self._weights[name]
+        return share

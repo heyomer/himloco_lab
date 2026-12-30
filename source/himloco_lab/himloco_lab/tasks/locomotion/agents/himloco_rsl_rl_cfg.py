@@ -9,7 +9,7 @@ from himloco_lab.rsl_rl.config import HIMOnPolicyRunnerCfg, HIMPPPOAlgorithmCfg,
 
 @configclass
 class PPORunnerCfg(HIMOnPolicyRunnerCfg):
-    num_steps_per_env = 100
+    num_steps_per_env = 100  # STEPS_PER_ITERATION in velocity_env_cfg.py must match
     max_iterations = 10000
     save_interval = 1000
     experiment_name = "go2_rough"

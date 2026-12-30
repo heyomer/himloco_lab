@@ -51,6 +51,8 @@ GO2_MOTORS = DelayedUnitreeActuatorCfg_Go2HV(
     friction=JOINT_FRICTION,  # static, N m
     dynamic_friction=JOINT_FRICTION,  # N m
     viscous_friction={".*_hip_joint": 0.22, ".*_thigh_joint": 0.24, ".*_calf_joint": 0.20},  # N m s/rad
+    # The linkage of the calf, 45.43 / 23.7 N m in the MuJoCo model of Unitree: up to 44.9 N m and 15.7 rad/s.
+    gear_ratio={".*_hip_joint": 1.0, ".*_thigh_joint": 1.0, ".*_calf_joint": 1.917},
     max_delay=1,  # physics steps, so 0 or 5 ms, as identified by IIT
 )
 
@@ -66,6 +68,9 @@ def noise_with_offset(limit: float, offset_std: float) -> NoiseModelWithAdditive
         sample_bias_per_component=True,
     )
 
+
+STEPS_PER_ITERATION = 100
+"""num_steps_per_env of the runner, to give the curriculum in iterations."""
 
 STAIRS = {
     "step_width_range": (0.20, 0.40),
@@ -482,7 +487,7 @@ class RewardsCfg:
     )
     soft_landing = RewTerm(
         func=mdp.soft_landing,
-        weight=1.0,
+        weight=1.5,
         params={
             "sensor_name": "contact_forces",
             "command_name": "base_velocity",
@@ -493,7 +498,7 @@ class RewardsCfg:
     )
     soft_impact = RewTerm(
         func=mdp.soft_impact,
-        weight=1.0,
+        weight=1.5,
         params={
             "sensor_name": "contact_forces",
             "command_name": "base_velocity",
@@ -501,6 +506,42 @@ class RewardsCfg:
             "force_scale": 60.0,  # peak force of the first 30 ms that halves the score (N)
             "max_interval": 0.75,
         },
+    )
+    # Without these two, the stronger foot_lift made the robot of e24 in unitree_rl_lab drop its feet. The curriculum
+    # raises them from zero, because here the robot has to learn to walk first.
+    landing_speed_penalty = RewTerm(
+        func=mdp.landing_speed_penalty,
+        weight=-0.5,
+        params={
+            "sensor_name": "contact_forces",
+            "free": 0.2,  # no penalty below (m/s)
+            "full": 0.8,  # full penalty from here on (m/s)
+            "max_interval": 0.75,
+        },
+    )
+    impact_force_penalty = RewTerm(
+        func=mdp.impact_force_penalty,
+        weight=-0.5,
+        params={
+            "sensor_name": "contact_forces",
+            "free": 60.0,  # no penalty below (N)
+            "full": 300.0,  # full penalty from here on (N)
+            "max_interval": 0.75,
+        },
+    )
+    feet_air_time = RewTerm(
+        func=mdp.feet_air_time,
+        weight=0.1,
+        params={
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot"),
+            "command_name": "base_velocity",
+            "threshold": 0.5,
+        },
+    )
+    air_time_variance = RewTerm(
+        func=mdp.air_time_variance_penalty,
+        weight=-1.0,
+        params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot")},
     )
     stand_contact = RewTerm(
         func=mdp.feet_contact_without_cmd,
@@ -569,6 +610,14 @@ class CurriculumCfg:
             "vx_step": 0.1,
             "yaw_step": 0.1,
             "interval": 1000,  # environment steps, so 10 iterations
+        },
+    )
+    landing_penalties = CurrTerm(
+        func=mdp.reward_weight_ramp,
+        params={
+            "term_names": ["landing_speed_penalty", "impact_force_penalty"],
+            "start_step": 2000 * STEPS_PER_ITERATION,
+            "end_step": 4000 * STEPS_PER_ITERATION,
         },
     )
 

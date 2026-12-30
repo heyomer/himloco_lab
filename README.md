@@ -109,8 +109,8 @@ Differences of this branch from the original `himloco_lab` (experiment `h01`):
 
 - **Commands:** standing, turning in place, walking towards a heading, walking in circles and omnidirectional walking, each for 4 to 8 s. The vx and yaw limits rise separately, once the robots keep up on easy terrain.
 - **Terrain:** 15 types in 40 columns. Stairs have a random step width of 20 to 40 cm and at most 42 degrees.
-- **Rewards:** foot lift of at least 3 cm above the highest ground passed, soft landing, low impact force, four feet on the ground while standing, default pose while standing on flat ground, hips close to zero with more freedom for sideways walking and turning.
-- **Robot:** default pose with vertical hips and the base at 0.349 m, the motor model of e24 in unitree_rl_lab (Kp 25, Kd 1.5, friction and armature after IIT's measurements on a real Go2), command delay of 0 or 5 ms.
+- **Rewards:** foot lift of at least 3 cm above the highest ground passed, soft landing, low impact force, penalties for hard landings that grow from iteration 2,000 to 4,000, even air and contact times, four feet on the ground while standing, default pose while standing on flat ground, hips close to zero with more freedom for sideways walking and turning.
+- **Robot:** default pose with vertical hips and the base at 0.349 m, the motor model of e24 in unitree_rl_lab (Kp 25, Kd 1.5, friction and armature after IIT's measurements on a real Go2) with the higher torque limit of the calves (44.9 N m), command delay of 0 or 5 ms.
 - **Randomization:** friction, base and leg masses, center of mass, gains, joint friction and armature, start heading, start speed and start angles, pushes with rotation, and joint angle and gravity sensors that are slightly off for a whole episode.
 - **Estimator:** also predicts height above the ground, contact and vertical speed of the feet, 31 outputs in total.
 - **Symmetry:** every PPO and estimator batch also contains its left-right mirror image.

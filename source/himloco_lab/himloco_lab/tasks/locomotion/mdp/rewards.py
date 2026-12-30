@@ -371,6 +371,34 @@ class soft_landing(ManagerTermBase):
         self._env.extras["log"].update(self._diagnostics)
 
 
+def _step_excess(
+    sensor: Go2FootSensor, value: torch.Tensor, free: float, full: float, max_interval: float
+) -> torch.Tensor:
+    """0 up to free, 1 from full on and linear in between, for the last step of each foot, averaged over the feet."""
+    excess = ((value - free) / (full - free)).clamp(0.0, 1.0)
+    return (excess * (sensor.step_age <= max_interval)).mean(dim=1)
+
+
+def landing_speed_penalty(
+    env: ManagerBasedRLEnv, sensor_name: str, free: float, full: float, max_interval: float
+) -> torch.Tensor:
+    """Landing speed of the last step above free, from 0 to 1, as in e27 of unitree_rl_lab.
+
+    Does not depend on velocity tracking. It is capped, so that even the hardest steps cost less than standing still
+    loses.
+    """
+    sensor: Go2FootSensor = env.scene.sensors[sensor_name]
+    return _step_excess(sensor, sensor.landing_speed, free, full, max_interval)
+
+
+def impact_force_penalty(
+    env: ManagerBasedRLEnv, sensor_name: str, free: float, full: float, max_interval: float
+) -> torch.Tensor:
+    """Peak impact force of the last step above free, from 0 to 1. Capped like landing_speed_penalty."""
+    sensor: Go2FootSensor = env.scene.sensors[sensor_name]
+    return _step_excess(sensor, sensor.impact_force, free, full, max_interval)
+
+
 """
 Feet Gait rewards.
 """
