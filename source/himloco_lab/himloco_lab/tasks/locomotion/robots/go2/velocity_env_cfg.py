@@ -437,8 +437,8 @@ class RewardsCfg:
         func=mdp.track_ang_vel_z_exp, weight=1.0, params={"command_name": "base_velocity", "std": math.sqrt(0.25)}
     )
     # The first h01 run walked at only 82 % of the commanded speed. The score above hardly changes for small errors.
-    lin_vel_xy_error = RewTerm(func=mdp.lin_vel_xy_error, weight=-1.0, params={"command_name": "base_velocity"})
-    ang_vel_z_error = RewTerm(func=mdp.ang_vel_z_error, weight=-0.5, params={"command_name": "base_velocity"})
+    lin_vel_xy_error = RewTerm(func=mdp.lin_vel_xy_error, weight=-2.0, params={"command_name": "base_velocity"})
+    ang_vel_z_error = RewTerm(func=mdp.ang_vel_z_error, weight=-2.0, params={"command_name": "base_velocity"})
 
     # -- base. On flat ground the weights add up to -10 and -0.5, as in e27 of unitree_rl_lab.
     base_linear_velocity = RewTerm(func=mdp.lin_vel_z_l2, weight=-2.0)
@@ -551,6 +551,20 @@ class RewardsCfg:
         func=mdp.air_time_variance_penalty,
         weight=-1.0,
         params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot")},
+    )
+    flat_foot_reach = RewTerm(
+        func=mdp.flat_foot_reach,
+        weight=-100.0,
+        params={
+            "command_name": "base_velocity",
+            "scanner_name": "height_scanner",
+            "max_step": 0.03,
+            "asset_cfg": SceneEntityCfg("robot", body_names=FOOT_NAMES, preserve_order=True),
+            # In the default pose, in the order of FOOT_NAMES (m).
+            "default_positions": [(0.187, 0.142), (0.187, -0.142), (-0.200, 0.142), (-0.200, -0.142)],
+            "free_distance": 0.04,
+            "free_time": 0.2,
+        },
     )
     stand_contact = RewTerm(
         func=mdp.feet_contact_without_cmd,

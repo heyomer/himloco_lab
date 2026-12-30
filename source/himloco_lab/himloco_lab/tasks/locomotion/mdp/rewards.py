@@ -320,6 +320,36 @@ def flat_ang_vel_xy_l2(env: ManagerBasedRLEnv, scanner_name: str, max_step: floa
     return rates.square().sum(dim=1) * on_flat_ground(env, scanner_name, max_step)
 
 
+def flat_foot_reach(
+    env: ManagerBasedRLEnv,
+    command_name: str,
+    scanner_name: str,
+    max_step: float,
+    asset_cfg: SceneEntityCfg,
+    default_positions: list[tuple[float, float]],
+    free_distance: float,
+    free_time: float,
+) -> torch.Tensor:
+    """Squared distance that the feet go too far to the front or back on flat ground, summed over the feet [m^2].
+
+    Without it, the robot lifts its feet with the thighs, which also swings them 10 cm forward while it turns in place.
+
+    Args:
+        default_positions: x and y of each foot in the base frame in the default pose, in the order of asset_cfg.
+        free_distance: Always allowed distance from the default x [m].
+        free_time: Additional distance per speed that the command asks from the foot along x [s].
+    """
+    robot: Articulation = env.scene[asset_cfg.name]
+    offset = robot.data.body_pos_w[:, asset_cfg.body_ids] - robot.data.root_pos_w.unsqueeze(1)
+    quat = robot.data.root_quat_w.unsqueeze(1).expand(-1, offset.shape[1], -1)
+    x = math_utils.quat_apply_inverse(quat.reshape(-1, 4), offset.reshape(-1, 3)).view_as(offset)[..., 0]
+    default = torch.tensor(default_positions, device=env.device)
+    command = env.command_manager.get_command(command_name)
+    speed = (command[:, 0:1] - command[:, 2:3] * default[:, 1]).abs()
+    excess = ((x - default[:, 0]).abs() - free_distance - free_time * speed).clamp_min(0.0)
+    return excess.square().sum(dim=1) * on_flat_ground(env, scanner_name, max_step)
+
+
 def velocity_tracking(env: ManagerBasedRLEnv, command_name: str, tolerance: float) -> torch.Tensor:
     """1 for perfect tracking, 0 for standing still under a clear command, always 0 for a standing command.
 
