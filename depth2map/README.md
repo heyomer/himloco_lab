@@ -92,7 +92,12 @@ training of the policy, for thousands of robots at a time.
 ## Before the real robot
 
 `CameraCfg` in `depth2map/config.py` holds the intrinsics and the mount of the camera: a D435, 33 cm ahead of and 8 cm
-above the base origin, 30 degrees down. Set your own values and train again.
+above the base origin, 30 degrees down.
+
+In training the tilt differs by up to 5 degrees from image to image, and the projection knows it. A tilt from 25 to 35 degrees
+therefore needs no new training: measure it and pass it to `load_checkpoint(path, device, pitch=...)`, in radians. On top of
+that come errors that the projection does not know: 1 cm on every axis and 1 degree. For another position, lens or tilt set your
+own values and train again.
 
 The tilt was chosen before a camera was mounted, from published work with small quadrupeds:
 

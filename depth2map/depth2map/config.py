@@ -57,7 +57,10 @@ class NoiseCfg:
     edge_shuffle: float = 0.5  # share of the edge pixels that take the depth of a neighbour
     edge_dropout: float = 0.3  # share of the edge pixels without depth
     hole_share: float = 0.013  # share of the pixels lost in blobs
-    mount_shift: float = 0.01
+    pitch_range: float = radians(5.0)
+    """The tilt of the camera differs by up to this between the training images, and the projection knows it. The network
+    then works for every tilt in this range, once the measured one is set."""
+    mount_shift: float = 0.01  # error of the mount on every axis, which the projection does not know
     mount_tilt: float = radians(1.0)
     imu_tilt: float = radians(0.7)
     height_offset: float = 0.01  # whole image, in the direction of gravity

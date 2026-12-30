@@ -81,6 +81,7 @@ def main():
     parser.add_argument("--log", type=Path, required=True)
     parser.add_argument("--scene", type=Path, required=True)
     parser.add_argument("--rate", type=float, default=10.0, help="depth images per second")
+    parser.add_argument("--pitch", type=float, help="tilt of the camera in degrees, default is that of the training")
     parser.add_argument("--drift", type=float, default=0.0, help="odometry drift, m per metre walked, on x, y and z")
     parser.add_argument("--plot", type=Path, help="write a picture of the map along the walk")
     parser.add_argument("--seed", type=int, default=0)
@@ -89,7 +90,7 @@ def main():
     torch.manual_seed(args.seed)
     torch.set_num_threads(1)
     rng = np.random.default_rng(args.seed)
-    net, cfg = load_checkpoint(args.model, "cpu")
+    net, cfg = load_checkpoint(args.model, "cpu", None if args.pitch is None else np.radians(args.pitch).item())
     mappers = {"network": Mapper(net, cfg, 1, "cpu"), "fill only": Mapper(net, cfg, 1, "cpu", fill_only=True),
                "points only": Mapper(None, cfg, 1, "cpu")}
     world = World(args.scene, cfg.camera)

@@ -1,6 +1,6 @@
 """From depth images to the heights that the policy gets."""
 
-from dataclasses import fields
+from dataclasses import fields, replace
 
 import torch
 
@@ -10,11 +10,14 @@ from .geometry import depth_to_points, pixel_rays, points_to_grid
 from .model import MapNet
 
 
-def load_checkpoint(path, device: str) -> tuple[MapNet, Config]:
+def load_checkpoint(path, device: str, pitch: float | None = None) -> tuple[MapNet, Config]:
+    """``pitch`` is the measured tilt of the camera [rad], if it is not the nominal one of the training."""
     state = torch.load(path, map_location=device, weights_only=True)
     saved = state["config"]
     # Only the camera can differ between runs.
     camera = CameraCfg(**{f.name: tuple(v) if isinstance(v := saved["camera"][f.name], list) else v for f in fields(CameraCfg)})
+    if pitch is not None:
+        camera = replace(camera, pitch=pitch)
     cfg = Config(camera=camera)
     net = MapNet(cfg.grid, state["channels"]).to(device).eval()
     net.load_state_dict(state["model"])

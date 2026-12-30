@@ -58,36 +58,38 @@ class Scene:
         pitch = (pitch * u(0.2, 1.1)).clamp(-0.6, 0.6) + torch.randn(n, device=self.device) * 0.08
         return torch.cat((position, (ground + u(0.24, 0.42)).unsqueeze(1)), 1), roll, pitch, yaw
 
-    def render(self, position, roll, pitch, yaw, shift=None, tilt=None) -> torch.Tensor:
+    def render(self, position, roll, pitch, yaw, shift=None, tilt=None, camera_pitch=None) -> torch.Tensor:
         """Exact depth images (B, H, W) along the optical axis, zero without a hit in range. ``shift`` (B, 3) and
-        ``tilt`` (B, 3) are the errors of the camera mount."""
+        ``tilt`` (B, 3) are the errors of the camera mount, ``camera_pitch`` (B,) replaces its pitch."""
         camera, zero = self.cfg.camera, torch.zeros_like(yaw)
         base = rotation(roll, pitch, yaw)
         offset = torch.tensor(camera.position, device=self.device).expand(len(yaw), 3)
         tilt = torch.zeros(len(yaw), 3, device=self.device) if tilt is None else tilt
         if shift is not None:
             offset = offset + shift
-        mount = rotation(zero, zero + camera.pitch, zero) @ rotation(*tilt.unbind(1))
+        mount = rotation(zero, zero + camera.pitch if camera_pitch is None else camera_pitch, zero) @ rotation(*tilt.unbind(1))
         origin = position + (base @ offset.unsqueeze(-1)).squeeze(-1)
         length = self.rays.norm(dim=-1)
         directions = torch.einsum("bij,hwj->bhwi", base @ mount, self.rays / length.unsqueeze(-1))
         distance = self.mesh.cast(origin.view(-1, 1, 1, 3).expand_as(directions), directions, camera.max_depth * 2)
         return torch.where(distance > 0.0, distance / length, 0.0)
 
-    def observe(self, position, roll, pitch, yaw, noisy: bool = True) -> torch.Tensor:
-        """Local grid (B, size_x, size_y) of heights relative to the base, as the robot would measure it."""
+    def observe(self, position, roll, pitch, yaw, noisy: bool = True, camera_pitch=None) -> torch.Tensor:
+        """Local grid (B, size_x, size_y) of heights relative to the base, as the robot would measure it.
+        ``camera_pitch`` (B,) replaces the pitch of the camera, and the robot knows it."""
         cfg, noise, n = self.cfg, self.cfg.noise, len(yaw)
         if not noisy:
-            depth = self.render(position, roll, pitch, yaw)
-            points, valid = depth_to_points(depth, self.rays, roll, pitch, cfg.camera)
+            depth = self.render(position, roll, pitch, yaw, camera_pitch=camera_pitch)
+            points, valid = depth_to_points(depth, self.rays, roll, pitch, cfg.camera, camera_pitch)
             return points_to_grid(points, valid, cfg.grid)
 
         def u(scale, *shape):
             return (2.0 * torch.rand(n, *shape, device=self.device) - 1.0) * scale
 
-        depth = self.render(position, roll, pitch, yaw, u(noise.mount_shift, 3), u(noise.mount_tilt, 3))
+        depth = self.render(position, roll, pitch, yaw, u(noise.mount_shift, 3), u(noise.mount_tilt, 3), camera_pitch)
         depth = camera_noise(depth, cfg.camera, noise)
-        points, valid = depth_to_points(depth, self.rays, roll + u(noise.imu_tilt), pitch + u(noise.imu_tilt), cfg.camera)
+        measured = roll + u(noise.imu_tilt), pitch + u(noise.imu_tilt)
+        points, valid = depth_to_points(depth, self.rays, *measured, cfg.camera, camera_pitch)
         points, valid = point_noise(points, valid, cfg.grid, noise)
         points = points + torch.stack((u(0.0), u(0.0), u(noise.height_offset)), 1).unsqueeze(1)
         return crop(points_to_grid(points, valid, cfg.grid), cfg.grid, noise)
@@ -101,4 +103,6 @@ class Scene:
     def sample(self, n: int):
         """Training pairs: noisy local grids and true ones."""
         position, roll, pitch, yaw = self.random_poses(n)
-        return self.observe(position, roll, pitch, yaw), self.truth(position, yaw)
+        change = (2.0 * torch.rand(n, device=self.device) - 1.0) * self.cfg.noise.pitch_range
+        observed = self.observe(position, roll, pitch, yaw, camera_pitch=self.cfg.camera.pitch + change)
+        return observed, self.truth(position, yaw)

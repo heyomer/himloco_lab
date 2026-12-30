@@ -33,13 +33,14 @@ def cell_centres(grid: GridCfg, device) -> torch.Tensor:
     return torch.stack(torch.meshgrid(x, y, indexing="ij"), dim=-1)
 
 
-def depth_to_points(depth: torch.Tensor, rays: torch.Tensor, roll, pitch, camera: CameraCfg):
+def depth_to_points(depth: torch.Tensor, rays: torch.Tensor, roll, pitch, camera: CameraCfg, tilt=None):
     """Points (B, N, 3) in the gravity aligned base frame and their validity, from depth images (B, H, W).
 
     ``roll`` and ``pitch`` (B,) are those of the base, as the IMU reports them. Depth is along the optical axis.
+    ``tilt`` (B,) replaces the pitch of the camera, if it differs between the images.
     """
     zero = torch.zeros_like(roll)
-    mount = rotation(zero, zero + camera.pitch, zero)
+    mount = rotation(zero, zero + camera.pitch if tilt is None else tilt, zero)
     base = rotation(roll, pitch, zero)
     points = (depth.unsqueeze(-1) * rays).flatten(1, 2)
     points = points @ mount.transpose(1, 2) + points.new_tensor(camera.position)

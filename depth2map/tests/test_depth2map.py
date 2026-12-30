@@ -1,6 +1,7 @@
 """python -m pytest tests, runs on the CPU."""
 
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -10,8 +11,8 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from depth2map.config import CameraCfg, Config  # noqa: E402
 from depth2map.fusion import HeightMap  # noqa: E402
-from depth2map.geometry import cell_centres, points_to_grid, rotation  # noqa: E402
-from depth2map.mapper import Mapper  # noqa: E402
+from depth2map.geometry import cell_centres, depth_to_points, points_to_grid, rotation  # noqa: E402
+from depth2map.mapper import Mapper, load_checkpoint  # noqa: E402
 from depth2map.model import MapNet, map_loss  # noqa: E402
 from depth2map.noise import camera_noise  # noqa: E402
 from depth2map.raycast import Mesh  # noqa: E402
@@ -189,3 +190,35 @@ def test_mesh_height():
     vertices = np.array([[0, 0, 1], [1, 0, 1], [0, 1, 1]], np.float32)
     mesh = Mesh(vertices, np.array([[0, 1, 2]], np.int32), "cpu")
     assert mesh.height(torch.tensor([[0.2, 0.2]])).item() == pytest.approx(1.0)
+
+
+def test_known_camera_tilt_keeps_the_map_true():
+    scene = Scene.random(CFG, 3, 1, "cpu", only="stairs")
+    pose = scene.random_poses(64)
+    truth = scene.truth(pose[0], pose[3])
+    tilt = CFG.camera.pitch + torch.linspace(-1.0, 1.0, 64) * CFG.noise.pitch_range
+    observed = scene.observe(*pose, noisy=False, camera_pitch=tilt)
+    seen = observed > CFG.grid.empty
+    assert (observed - truth)[seen].abs().median() < 0.005
+    # The images themselves differ, and forgetting the tilt in the projection ruins the map.
+    assert not torch.equal(seen, scene.observe(*pose, noisy=False) > CFG.grid.empty)
+    depth = scene.render(*pose, camera_pitch=tilt)
+    wrong = points_to_grid(*depth_to_points(depth, scene.rays, pose[1], pose[2], CFG.camera), CFG.grid)
+    seen = wrong > CFG.grid.empty
+    assert (wrong - truth)[seen].abs().median() > 0.01
+
+
+def test_training_images_vary_the_camera_tilt(monkeypatch):
+    scene, used = Scene.random(CFG, 2, 1, "cpu", only="flat"), []
+    render = scene.render
+    monkeypatch.setattr(scene, "render", lambda *a, **k: used.append(a[6]) or render(*a, **k))
+    scene.sample(512)
+    change = torch.rad2deg(used[0] - CFG.camera.pitch)
+    assert -5.0 <= change.min() < -4.5 and 4.5 < change.max() <= 5.0
+
+
+def test_measured_tilt_can_be_set_after_the_training(tmp_path):
+    net = MapNet(CFG.grid, (8, 16, 24))
+    torch.save({"model": net.state_dict(), "channels": (8, 16, 24), "config": asdict(CFG)}, tmp_path / "model.pt")
+    assert load_checkpoint(tmp_path / "model.pt", "cpu")[1].camera.pitch == pytest.approx(CFG.camera.pitch)
+    assert load_checkpoint(tmp_path / "model.pt", "cpu", pitch=0.45)[1].camera.pitch == pytest.approx(0.45)
