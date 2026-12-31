@@ -76,6 +76,30 @@ the same terrain. Mean error in cm, near the robot / more than 0.3 m ahead of it
 The first step into grass is the weak point of this run. In 33 such steps the trust ahead fell below 50 % in about 6 of
 10, in the median 40 ms after the foot had gone below the seen surface. Grass of 5 to 10 cm was mostly missed.
 
+## Train the map encoder and the footholds before p01
+
+The policy of p01 will get a summary of the map, the ground around its feet, and for every foot where it is going to land
+and where it could land safely. These parts learn from the walks of the blind policy first, so that PPO does not have to
+teach them to read a map. There is no camera in this step: the true map gets errors like those of m02.
+
+```bash
+python scripts/pretrain_map_encoder.py --policy <v2 run>/model_10999.pt --headless
+```
+
+- **Landing:** the label is the place where the foot really lands. It follows the commanded speed, which is an input.
+- **Steppable:** the ground 4 cm away differs by less than 3 cm in all directions. This rules out edges and steep slopes.
+
+A small run on a CPU with recorded walks of v2 (96 minutes, 10 passes), tested on other walks over the same terrain:
+
+| | network | default place of the foot | default place moved with the speed |
+|---|---|---|---|
+| error of the next landing point | 4.5 cm | 19.4 cm | 7.1 cm |
+| 0.1 to 0.3 s before the landing | 3.3 cm | | |
+
+It finds 99 % of the steppable points and 87 % of the others. In the last 40 ms the network cannot always tell whether the
+foot has landed, and then gives the step after. The blind policy v2 put 6 % of its steps on ground that is not steppable
+by the rule above. Next to 98 % of these steps, the best point that the network offers was safe.
+
 The next steps (p01 and j01) are in [PLAN.md](PLAN.md).
 
 ## Try the map on a recorded walk with fixed rules

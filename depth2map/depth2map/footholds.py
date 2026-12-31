@@ -1,0 +1,166 @@
+"""What the policy of p01 gets from the map: a summary of it, where the feet are going to land, and where they could.
+
+    map 33x21 (height, confidence) -> CNN -> attention with the state of the robot as query -> 64 numbers
+                                         \\-> how steppable every point is
+    state of the robot 76 + summary 64 -> landing point, its deviation and the time left, for every foot
+
+The parts are trained on the walks of the blind policy first, see ``scripts/pretrain_map_encoder.py``. The confidence is
+1 for a certain map and 0 without one. It comes from the deviation of the whole map, not from the trust of m02 in the
+camera: next to the legs the map is good although the camera is hardly used there.
+"""
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from .config import QueryCfg
+from .estimators import query_points
+from .model import CENTRE, SCALE
+from .robot import DEFAULT_JOINT_POS, feet_in_base
+
+STATE = 76
+"""45 measurements of the policy and 31 outputs of the HIMLoco estimator."""
+SUMMARY = 64
+FOOT_VALUES = 8
+CONFIDENT = 0.05
+"""Deviation [m] at which the confidence has fallen to 1/e."""
+
+
+def confidence(variance: torch.Tensor) -> torch.Tensor:
+    return torch.exp(-variance.sqrt() / CONFIDENT)
+
+
+class MapEncoder(nn.Module):
+    def __init__(self, query: QueryCfg | None = None, heads: int = 4):
+        super().__init__()
+        self.query = query or QueryCfg()
+        points = query_points(self.query, "cpu")
+        self.num_x = round(self.query.length / self.query.resolution) + 1
+        self.num_y = len(points) // self.num_x
+        self.register_buffer("points", points, persistent=False)
+        self.fine = nn.Sequential(
+            nn.Conv2d(2, 16, 3, padding=1), nn.ELU(), nn.Conv2d(16, 32, 3, padding=1), nn.ELU()
+        )
+        self.step_head = nn.Conv2d(32, 1, 1)
+        self.coarse = nn.Conv2d(32, SUMMARY - 2, 3, stride=2, padding=1)
+        place = points.view(1, self.num_y, self.num_x, 2)[:, ::2, ::2].permute(0, 3, 1, 2)
+        self.register_buffer("place", place.clone(), persistent=False)
+        self.to_query = nn.Sequential(nn.Linear(STATE, SUMMARY), nn.ELU(), nn.Linear(SUMMARY, SUMMARY))
+        self.key_value = nn.Linear(SUMMARY, 2 * SUMMARY)
+        self.heads = heads
+        self.out = nn.Linear(SUMMARY, SUMMARY)
+        nominal = feet_in_base(torch.tensor(DEFAULT_JOINT_POS))
+        self.register_buffer("nominal", nominal[:, :2].clone(), persistent=False)
+        self.landing = nn.Sequential(nn.Linear(STATE + SUMMARY, 128), nn.ELU(), nn.Linear(128, 64), nn.ELU(), nn.Linear(64, 16))
+
+    def forward(self, height: torch.Tensor, sure: torch.Tensor, state: torch.Tensor):
+        """Maps (B, P) in the order of the height scan, and the state (B, 76). Returns the summary (B, 64), the logit
+        that a point is steppable (B, P), and the landing: position (B, 4, 2), deviation (B, 4) and time left (B, 4)."""
+        b = len(height)
+        image = torch.stack(((height - CENTRE) / SCALE, sure), dim=1).view(b, 2, self.num_y, self.num_x)
+        fine = self.fine(image)
+        steppable = self.step_head(fine).flatten(1)
+        cells = torch.cat((F.elu(self.coarse(fine)), self.place.expand(b, -1, -1, -1)), dim=1).flatten(2).transpose(1, 2)
+
+        def split(x):
+            return x.view(b, -1, self.heads, SUMMARY // self.heads).transpose(1, 2)
+
+        key, value = self.key_value(cells).chunk(2, dim=-1)
+        found = F.scaled_dot_product_attention(split(self.to_query(state)), split(key), split(value))
+        summary = F.elu(self.out(found.transpose(1, 2).reshape(b, SUMMARY)))
+        raw = self.landing(torch.cat((state, summary), dim=-1)).view(b, 4, 4)
+        position = self.nominal + 0.4 * torch.tanh(raw[..., :2])
+        # Between 1 and 30 cm.
+        deviation = 0.01 * torch.exp(3.4 * torch.sigmoid(raw[..., 2]))
+        return summary, steppable, (position, deviation, torch.sigmoid(raw[..., 3]))
+
+    def look_up(self, grid: torch.Tensor, xy: torch.Tensor) -> torch.Tensor:
+        """Values (B, N) of maps (B, P) at points (B, N, 2) of the heading frame."""
+        q = self.query
+        where = torch.stack((xy[..., 0] / (q.length / 2), xy[..., 1] / (q.width / 2)), dim=-1).unsqueeze(1)
+        image = grid.view(-1, 1, self.num_y, self.num_x)
+        return F.grid_sample(image, where, align_corners=True, padding_mode="border").flatten(1)
+
+    def foot_surroundings(self, height: torch.Tensor, soles: torch.Tensor, spacing: float = 0.05) -> torch.Tensor:
+        """Ground (B, 4, 9) around the soles (B, 4, 3) in the heading frame, relative to the sole, as START gives it to
+        its policy. Read from the map, so nothing has to be learned."""
+        side = torch.tensor((-spacing, 0.0, spacing), device=soles.device)
+        around = torch.stack(torch.meshgrid(side, side, indexing="ij"), dim=-1).view(1, 1, 9, 2)
+        ground = self.look_up(height, (soles[..., None, :2] + around).flatten(1, 2)).view(-1, 4, 9)
+        return ((ground - soles[..., 2:]) / SCALE).clamp(-2.0, 2.0)
+
+    @torch.no_grad()
+    def foot_values(self, height, steppable, landing, reach: float = 0.15, cost: float = 0.3) -> torch.Tensor:
+        """The 8 numbers of every foot (B, 4, 8) for the policy: landing point relative to the default place of the foot,
+        its deviation, the time left, how steppable the ground is there, and direction and height of the best point
+        within ``reach``. ``cost`` is what the full distance takes off a chance between 0 and 1."""
+        position, deviation, time = landing
+        chance = torch.sigmoid(steppable)
+        distance = torch.cdist(position, self.points.expand(len(position), -1, -1))
+        score = torch.where(distance <= reach, chance.unsqueeze(1) - cost * distance / reach, -10.0)
+        best = score.argmax(-1)
+        move = self.points[best] - position
+        # A landing point outside of the map has no point in reach.
+        inside = score.gather(-1, best.unsqueeze(-1)) > -5.0
+        level = height.gather(1, best).unsqueeze(-1)
+        return torch.cat(
+            (
+                (position - self.nominal) * 5.0,
+                deviation.unsqueeze(-1) * 10.0,
+                time.unsqueeze(-1),
+                self.look_up(chance, position).unsqueeze(-1),
+                torch.where(inside, move / reach, 0.0),
+                torch.where(inside, (level - CENTRE) / SCALE, 0.0),
+            ),
+            dim=-1,
+        )
+
+
+def steppable_ground(height_at, xy: torch.Tensor, margin: float = 0.04, step: float = 0.03) -> torch.Tensor:
+    """Whether the small round foot of the Go2 stands safely at world points (B, N, 2): the ground ``margin`` away differs
+    by less than ``step`` in all directions. This rules out edges, and slopes above about 37 degrees."""
+    angle = torch.arange(8, device=xy.device) * (torch.pi / 4)
+    around = xy.unsqueeze(-2) + margin * torch.stack((angle.cos(), angle.sin()), dim=-1)
+    return ((height_at(around) - height_at(xy).unsqueeze(-1)).abs() < step).all(-1)
+
+
+def next_landings(contact: torch.Tensor, started: torch.Tensor, min_air: int = 3) -> torch.Tensor:
+    """Step (T, B, 4) at which every foot lands next, from contacts (T, B, 4), or -1. A landing follows at least
+    ``min_air`` steps in the air. Nothing is known across a reset or after the end of the recording."""
+    steps, touching = len(contact), contact > 0.5
+    air = torch.zeros_like(contact[0], dtype=torch.long)
+    landed = torch.zeros_like(touching)
+    for t in range(steps):
+        air = torch.where(started[t].unsqueeze(-1), 0, air)
+        landed[t] = touching[t] & (air >= min_air)
+        air = torch.where(touching[t], 0, air + 1)
+    out = torch.full(contact.shape, -1, dtype=torch.long, device=contact.device)
+    after = torch.full_like(air, -1)
+    for t in range(steps - 1, -1, -1):
+        out[t] = after
+        after = torch.where(landed[t], t, after)
+        after = torch.where(started[t].unsqueeze(-1), -1, after)
+    return out
+
+
+def load_estimator(path, device: str) -> nn.Module:
+    """The encoder of HIMLoco from a checkpoint (model_*.pt) or from an exported policy.pt."""
+    try:
+        weights = torch.load(path, map_location=device, weights_only=True)["model_state_dict"]
+    except RuntimeError:  # an exported policy is a program, not only weights
+        weights = torch.jit.load(str(path), map_location=device).state_dict()
+    names = {k: k.removeprefix("estimator.").removeprefix("encoder.") for k in weights if k.startswith("estimator.")}
+    encoder = {name: weights[k] for k, name in names.items() if name[0].isdigit()}
+    layers = sorted({int(k.split(".")[0]) for k in encoder})
+    net = []
+    for i in layers:
+        size = encoder[f"{i}.weight"].shape
+        net += [nn.Linear(size[1], size[0]), nn.ELU()]
+    net = nn.Sequential(*net[:-1])
+    net.load_state_dict(encoder)
+    return net.to(device).eval().requires_grad_(False)
+
+
+def format_estimate(raw: torch.Tensor) -> torch.Tensor:
+    """What the policy of HIMLoco gets, see ``format_encoder_output`` in him_estimator.py."""
+    return torch.cat((raw[..., :7], torch.sigmoid(raw[..., 7:11]), raw[..., 11:15], F.normalize(raw[..., 15:], dim=-1)), -1)
