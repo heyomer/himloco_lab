@@ -72,7 +72,15 @@ class HIMOnPolicyRunner:
         self.num_critic_obs = num_critic_obs
         
         # Initialize policy network
-        actor_critic_class = eval(train_cfg["policy_class_name"])  # HIMActorCritic
+        if train_cfg["policy_class_name"] == "PerceptiveActorCritic":
+            # Only here, as these classes need the folder depth2map.
+            from ..algorithms.perceptive_ppo import PerceptivePPO
+            from ..modules.perceptive_actor_critic import PerceptiveActorCritic
+
+            classes = {"PerceptiveActorCritic": PerceptiveActorCritic, "PerceptivePPO": PerceptivePPO}
+        else:
+            classes = {"HIMActorCritic": HIMActorCritic, "HIMPPO": HIMPPO}
+        actor_critic_class = classes[train_cfg["policy_class_name"]]
         actor_critic: HIMActorCritic = actor_critic_class(
             self.env.num_obs,  # historical obs
             num_critic_obs,  # historical privileged obs
@@ -82,12 +90,14 @@ class HIMOnPolicyRunner:
         ).to(self.device)
         
         # Initialize algorithm
-        alg_class = eval(train_cfg["algorithm_class_name"])  # HIMPPO
+        alg_class = classes[train_cfg["algorithm_class_name"]]
         alg_cfg = dict(self.alg_cfg)
         if alg_cfg.get("mirror"):
             module, name = alg_cfg["mirror"].split(":")
             alg_cfg["mirror"] = getattr(importlib.import_module(module), name)(self.env.unwrapped)
         self.alg: HIMPPO = alg_class(actor_critic, device=self.device, **alg_cfg)
+        if hasattr(self.alg, "attach"):
+            self.alg.attach(self.env)
         
         # Training configuration
         self.num_steps_per_env = train_cfg["num_steps_per_env"]
@@ -198,6 +208,7 @@ class HIMOnPolicyRunner:
                 start = stop
                 self.alg.compute_returns(critic_obs)
                 
+            self.alg.iteration = it
             mean_value_loss, mean_surrogate_loss, estimator_losses = self.alg.update()
             stop = time.time()
             learn_time = stop - start
@@ -277,6 +288,10 @@ class HIMOnPolicyRunner:
         for key, value in loss_dict.items():
             self.writer.add_scalar(f'Loss/{key}', value, locs['it'])
         
+        for key, value in getattr(self.alg, "metrics", {}).items():
+            self.writer.add_scalar(key, value, locs['it'])
+            ep_string = f"""{f'{key}:':>{pad}} {value:.4f}\n""" + ep_string
+
         self.writer.add_scalar('Loss/learning_rate', self.alg.learning_rate, locs['it'])
         self.writer.add_scalar('Policy/mean_noise_std', mean_std.item(), locs['it'])
         
@@ -376,4 +391,6 @@ class HIMOnPolicyRunner:
         self.alg.actor_critic.eval() # switch to evaluation mode (dropout for example)
         if device is not None:
             self.alg.actor_critic.to(device)
+        if hasattr(self.alg, "inference_policy"):
+            return self.alg.inference_policy()
         return self.alg.actor_critic.act_inference

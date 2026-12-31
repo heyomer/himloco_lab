@@ -143,6 +143,40 @@ def next_landings(contact: torch.Tensor, started: torch.Tensor, min_air: int = 3
     return out
 
 
+def landing_labels(contact, started, soles, base, cos, sin):
+    """Where and when every foot lands next, for all steps of a recording. ``contact`` (T, B, 4), ``started`` (T, B),
+    soles (T, B, 4, 2) and base (T, B, 2) in the world, and cosine and sine (T, B) of the heading. Returns the landing point
+    (T, B, 4, 2) in the heading frame of the step itself, the steps left (T, B, 4), and which of them are known."""
+    when = next_landings(contact, started)
+    b, device = contact.shape[1], contact.device
+    where = soles[when.clamp_min(0), torch.arange(b, device=device).view(1, -1, 1), torch.arange(4, device=device)]
+    move = where - base.unsqueeze(2)
+    c, s = cos.unsqueeze(-1), sin.unsqueeze(-1)
+    landing = torch.stack((c * move[..., 0] + s * move[..., 1], -s * move[..., 0] + c * move[..., 1]), dim=-1)
+    left = (when - torch.arange(len(when), device=device).view(-1, 1, 1)).clamp_min(0)
+    return landing, left, when >= 0
+
+
+def edge_distance(height_at, xy: torch.Tensor, radii=(0.025, 0.05, 0.075, 0.1), step: float = 0.04) -> torch.Tensor:
+    """Smallest of the ``radii`` at which the ground around world points (B, N, 2) lies ``step`` higher or lower, and one
+    more than the largest radius where it does not."""
+    angle = torch.arange(8, device=xy.device) * (torch.pi / 4)
+    ring = torch.stack((angle.cos(), angle.sin()), dim=-1)
+    here, out = height_at(xy).unsqueeze(-1), torch.full(xy.shape[:-1], radii[-1] + 0.025, device=xy.device)
+    for r in reversed(radii):
+        near = ((height_at(xy.unsqueeze(-2) + r * ring) - here).abs() > step).any(-1)
+        out = torch.where(near, r, out)
+    return out
+
+
+def steppable_cells(height: torch.Tensor, num_y: int, num_x: int, step: float = 0.035) -> torch.Tensor:
+    """The rule of ``steppable_ground`` on the cells of a map (B, P) itself: every neighbour, 5 cm away, is about level."""
+    image = height.view(-1, 1, num_y, num_x)
+    padded = F.pad(image, (1, 1, 1, 1), mode="replicate")
+    high, low = F.max_pool2d(padded, 3, stride=1), -F.max_pool2d(-padded, 3, stride=1)
+    return ((high - image < step) & (image - low < step)).flatten(1)
+
+
 def load_estimator(path, device: str) -> nn.Module:
     """The encoder of HIMLoco from a checkpoint (model_*.pt) or from an exported policy.pt."""
     try:

@@ -75,6 +75,10 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: HIMOnPolicyRunnerCfg):
         args_cli.max_iterations if args_cli.max_iterations is not None else agent_cfg.max_iterations
     )
 
+    if hasattr(agent_cfg.policy, "blind_checkpoint") and not agent_cfg.resume:
+        if agent_cfg.policy.blind_checkpoint is None or agent_cfg.policy.map_encoder_checkpoint is None:
+            raise ValueError("p01 starts from two networks. Give --blind <model_*.pt> and --map_encoder <model.pt>.")
+
     # set the environment seed
     # note: certain randomizations occur in the environment initialization so we set the seed here
     env_cfg.seed = agent_cfg.seed

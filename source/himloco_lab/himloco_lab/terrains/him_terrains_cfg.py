@@ -12,7 +12,7 @@ from dataclasses import MISSING
 from isaaclab.terrains import SubTerrainBaseCfg
 from isaaclab.terrains.height_field.hf_terrains_cfg import HfTerrainBaseCfg
 from isaaclab.utils import configclass
-from . import him_terrains  
+from . import gap_terrains, him_terrains
 
 @configclass
 class HfPyramidSlopeWithNoiseCfg(HfTerrainBaseCfg):
@@ -127,3 +127,33 @@ class HfMixedRingsTerrainCfg(HfTerrainBaseCfg):
 
     platform_width: float = 2.0
     """Width of the flat platform at the center [m]."""
+
+
+@configclass
+class MeshRingGapsTerrainCfg(SubTerrainBaseCfg):
+    """Rings of ground around the start, separated by gaps. The first value of a range is the easiest level."""
+
+    function = gap_terrains.ring_gaps_terrain
+
+    ring_width_range: tuple[float, float] = MISSING
+    gap_width_range: tuple[float, float] = MISSING
+    max_height_difference: float = 0.05
+    hole_depth: float = 0.6
+    platform_width: float = 2.0
+    border_width: float = 0.5
+
+
+@configclass
+class MeshSteppingStonesTerrainCfg(SubTerrainBaseCfg):
+    """Square stones above a deep floor. The first value of a range is the easiest level."""
+
+    function = gap_terrains.stepping_stones_terrain
+
+    stone_width_range: tuple[float, float] = MISSING
+    gap_width_range: tuple[float, float] = MISSING
+    shift: float = 0.5
+    """Largest shift of a stone, as a share of half the gap."""
+    max_height_difference: float = 0.05
+    hole_depth: float = 0.6
+    platform_width: float = 2.0
+    border_width: float = 0.5

@@ -6,7 +6,7 @@
 | m02 | camera estimator, blind estimator, selector | true ground below a walking blind policy | works in a small run, `scripts/train_fusion.py` |
 | m02 sharp | small U-Net behind the map of m02, as in START | L1 to the true map, m02 is frozen | planned |
 | pre-training | map encoder, next footholds, steppable ground | walks of the blind policy, no reward | works in a small run, `scripts/pretrain_map_encoder.py` |
-| p01 | policy with the true map | PPO, from the blind policy v2 `model_10999` | planned |
+| p01 | policy with the true map | PPO, from the blind policy v2 `model_10999` | ready to train, task `Unitree-Go2-Perceptive` |
 | j01 | policy with the map of m02 | PPO, true map with the chance tanh(CV of the episode rewards), as in START | planned |
 
 ## Decided for p01
@@ -32,7 +32,8 @@
 3. New inputs start with very small weights, not with zero, as zero would stop the gradient of the encoder.
 4. The critic learns alone for the first 100 to 200 iterations. Then a high learning rate for the new parts, a low one
    for the layers of v2.
-5. More stairs, gaps, stepping stones and balance beams, from easy to hard.
+5. Stairs 30 %, gaps 10 %, stepping stones 10 % and beams 5 %, from easy to hard. The beams are rings around the start
+   that are crossed, as in the stepping beams of START: with random headings nobody would stay on a beam along the way.
 
 **Footholds**
 

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import random
 from typing import TYPE_CHECKING
 
@@ -30,6 +31,9 @@ def add_himloco_rsl_rl_args(parser: argparse.ArgumentParser):
     arg_group.add_argument("--resume", action="store_true", default=False, help="Whether to resume from a checkpoint.")
     arg_group.add_argument("--load_run", type=str, default=None, help="Name of the run folder to resume from.")
     arg_group.add_argument("--checkpoint", type=str, default=None, help="Checkpoint file to resume from.")
+    # -- networks that p01 starts from
+    arg_group.add_argument("--blind", type=str, default=None, help="model_*.pt of the blind policy, for p01.")
+    arg_group.add_argument("--map_encoder", type=str, default=None, help="model.pt of the pre-trained map encoder, for p01.")
     # -- logger arguments
     arg_group.add_argument(
         "--logger", type=str, default=None, choices={"wandb", "tensorboard", "neptune"}, help="Logger module to use."
@@ -79,6 +83,14 @@ def update_himloco_rsl_rl_cfg(agent_cfg, args_cli: argparse.Namespace):
         agent_cfg.load_run = args_cli.load_run
     if hasattr(args_cli, "checkpoint") and args_cli.checkpoint is not None:
         agent_cfg.load_checkpoint = args_cli.checkpoint
+    for argument, setting in (("blind", "blind_checkpoint"), ("map_encoder", "map_encoder_checkpoint")):
+        path = getattr(args_cli, argument, None)
+        if path is not None:
+            if not hasattr(agent_cfg.policy, setting):
+                raise ValueError(f"--{argument} is only for the perceptive task.")
+            if not os.path.isfile(path):
+                raise FileNotFoundError(path)
+            setattr(agent_cfg.policy, setting, os.path.abspath(path))
     if hasattr(args_cli, "run_name") and args_cli.run_name is not None:
         agent_cfg.run_name = args_cli.run_name
     if hasattr(args_cli, "experiment_name") and args_cli.experiment_name is not None:

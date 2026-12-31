@@ -4,7 +4,7 @@ import torch
 import torch.nn.functional as F
 
 from .config import QueryCfg
-from .footholds import MapEncoder, confidence, format_estimate, next_landings, steppable_ground
+from .footholds import MapEncoder, confidence, format_estimate, landing_labels, steppable_ground
 from .model import CENTRE
 from .robot import DEFAULT_JOINT_POS, feet_in_base, soles_from_gravity
 
@@ -67,18 +67,15 @@ class MapPretrainer:
                 row["steppable"] = steppable_ground(mesh.height, at)
             rows.append(row)
         full = {k: torch.stack([row[k] for row in rows]) for k in ("contact", "started", "soles", "base", "c", "s", "command")}
-        when = next_landings(full["contact"], full["started"])
-        picks = torch.arange(0, steps, self.every, device=self.device)
-        when = when[picks]
-        env = torch.arange(full["base"].shape[1], device=self.device).view(1, -1, 1)
-        where = full["soles"][when.clamp_min(0), env, torch.arange(4, device=self.device)]
-        move = where - full["base"][picks].unsqueeze(2)
-        c, s = full["c"][picks].unsqueeze(-1), full["s"][picks].unsqueeze(-1)
-        landing = torch.stack((c * move[..., 0] + s * move[..., 1], -s * move[..., 0] + c * move[..., 1]), dim=-1)
+        landing, left, known = landing_labels(*(full[k] for k in ("contact", "started", "soles", "base", "c", "s")))
+        landing, left, known = (v[:: self.every] for v in (landing, left, known))
+        base, c, s = (full[k][:: self.every].unsqueeze(-1) for k in ("base", "c", "s"))
+        x, y = landing.unbind(-1)
+        where = torch.stack((c * x - s * y, s * x + c * y), dim=-1) + base.transpose(-1, -2)
+        safe = steppable_ground(mesh.height, where.flatten(0, 1)).view(left.shape)
         out = {k: torch.stack([row[k] for row in rows[:: self.every]]) for k in ("state", "truth", "steppable")}
-        time = (when - picks.view(-1, 1, 1)).clamp_min(0).float() / MAX_TIME
-        safe = steppable_ground(mesh.height, where.flatten(0, 1)).view(when.shape)
-        out |= {"landing": landing, "known": when >= 0, "time": time, "safe": safe, "command": full["command"][picks]}
+        out |= {"landing": landing, "known": known, "time": left.float() / MAX_TIME, "safe": safe,
+                "command": full["command"][:: self.every]}  # fmt: skip
         return {k: v.flatten(0, 1) for k, v in out.items()}
 
     def _predict(self, batch, missing: float):

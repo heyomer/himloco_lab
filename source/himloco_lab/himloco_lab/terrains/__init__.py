@@ -12,4 +12,6 @@ from .him_terrains_cfg import (  # noqa: F401
     HfMixedRingsTerrainCfg,
     HfPyramidSlopeWithNoiseCfg,
     MeshRandomStairsTerrainCfg,
+    MeshRingGapsTerrainCfg,
+    MeshSteppingStonesTerrainCfg,
 )

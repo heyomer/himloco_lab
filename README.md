@@ -117,6 +117,23 @@ Differences of this branch from the original `himloco_lab` (experiment `h01`):
 
 The path of the robot files can be set without editing the code: `export UNITREE_ROS_DIR=/path/to/unitree_ros`.
 
+### Train the Policy with a Map (p01)
+
+The task `Unitree-Go2-Perceptive` continues the blind policy on stairs, gaps, beams and stepping stones. It needs the blind
+policy and the pre-trained map encoder, see [depth2map](depth2map/README.md). The design is in [PLAN.md](depth2map/PLAN.md).
+
+```bash
+python scripts/himloco_rsl_rl/train.py --task Unitree-Go2-Perceptive --headless --run_name p01 \
+  --blind <v2 run>/model_10999.pt --map_encoder depth2map/logs/<map_encoder run>/model.pt
+```
+
+- For the first 150 iterations only the critic learns, so the robot still walks as before (`Policy/critic_only`).
+- `Footholds/landing_error_cm` shows whether the map is understood, `Curriculum/terrain_levels/stones`, `gaps` and `beams`
+  whether it is used. `Diagnostics/steppable_landings` is the share of the steps on good ground.
+- One robot in five gets no map. The others get the true map with errors.
+- If the GPU runs out of memory, use `agent.algorithm.micro_batch=4096`. The result stays the same.
+- Continue a run with `--resume --load_run <run>`. Then `--blind` and `--map_encoder` are not needed.
+
 ### Inference and Playback
 
 Run a trained policy for batch inference:

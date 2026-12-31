@@ -1,0 +1,113 @@
+"""p01: the task of the blind policy v2 with terrain that needs eyes, and rewards for the places where the feet stand."""
+
+import copy
+
+from isaaclab.managers import RewardTermCfg as RewTerm
+from isaaclab.managers import SceneEntityCfg
+from isaaclab.managers import TerminationTermCfg as DoneTerm
+from isaaclab.utils import configclass
+
+import himloco_lab.terrains as him_terrains
+from himloco_lab.sensors import FOOT_NAMES
+from himloco_lab.tasks.locomotion.mdp import footholds
+
+from .velocity_env_cfg import BASE_HEIGHT, TERRAIN_CFG, RewardsCfg, RobotEnvCfg, TerminationsCfg
+
+HOLES = ["gaps", "beams", "stones"]
+
+# 40 columns, so 0.025 is one column.
+SHARES = {
+    # -- continuous ground, 25%
+    "flat": 0.10, "rough": 0.025, "wave": 0.025, "slope": 0.025, "slope_inv": 0.025, "rough_slope": 0.025, "rough_slope_inv": 0.025,
+    # -- stairs, 30%
+    "stairs_down": 0.15, "stairs_up": 0.15,
+    # -- height differences, 20%
+    "platform": 0.025, "pit": 0.025, "blocks": 0.05, "obstacles": 0.025, "thresholds": 0.025, "mixed": 0.05,
+}  # fmt: skip
+
+
+def _feet() -> SceneEntityCfg:
+    return SceneEntityCfg("robot", body_names=FOOT_NAMES, preserve_order=True)
+
+
+def _terrain():
+    terrain = copy.deepcopy(TERRAIN_CFG)
+    if set(SHARES) != set(terrain.sub_terrains):
+        raise ValueError("Every terrain of the blind policy needs a share.")
+    for name, share in SHARES.items():
+        terrain.sub_terrains[name].proportion = share
+    # -- holes, 25%. The first value of each range is the easiest level.
+    terrain.sub_terrains["gaps"] = him_terrains.MeshRingGapsTerrainCfg(
+        proportion=0.10, ring_width_range=(1.0, 0.6), gap_width_range=(0.06, 0.40)
+    )
+    terrain.sub_terrains["beams"] = him_terrains.MeshRingGapsTerrainCfg(
+        proportion=0.05, ring_width_range=(0.45, 0.18), gap_width_range=(0.05, 0.26)
+    )
+    terrain.sub_terrains["stones"] = him_terrains.MeshSteppingStonesTerrainCfg(
+        proportion=0.10, stone_width_range=(0.50, 0.20), gap_width_range=(0.05, 0.22)
+    )
+    return terrain
+
+
+@configclass
+class PerceptiveRewardsCfg(RewardsCfg):
+    foot_edge = RewTerm(
+        func=footholds.foot_edge,
+        weight=-1.0,  # as in START
+        params={"sensor_name": "contact_forces", "asset_cfg": _feet(), "drop": 0.04},
+    )
+    steppable_landing = RewTerm(
+        func=footholds.steppable_landing,
+        weight=1.0,
+        params={
+            "sensor_name": "contact_forces",
+            "asset_cfg": _feet(),
+            "command_name": "base_velocity",
+            "tolerance": 0.25,
+            "max_interval": 0.75,
+        },
+    )
+    base_height_l2 = RewTerm(
+        func=footholds.base_height_above_solid_ground,
+        weight=-5.0,
+        params={"target_height": BASE_HEIGHT, "sensor_cfg": SceneEntityCfg("base_height_scanner")},
+    )
+
+
+@configclass
+class PerceptiveTerminationsCfg(TerminationsCfg):
+    foot_in_hole = DoneTerm(
+        func=footholds.foot_in_hole, params={"terrain_names": HOLES, "asset_cfg": _feet(), "depth": 0.2}
+    )
+
+
+@configclass
+class PerceptiveEnvCfg(RobotEnvCfg):
+    rewards: PerceptiveRewardsCfg = PerceptiveRewardsCfg()
+    terminations: PerceptiveTerminationsCfg = PerceptiveTerminationsCfg()
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.terrain.terrain_generator = _terrain()
+        self.scene.terrain.max_init_terrain_level = 3
+        # The critic judges single footholds now, for which +-10 cm of noise are too much.
+        self.observations.critic.height_scanner.noise = None
+        # The blind policy has been through this ramp.
+        self.curriculum.landing_penalties = None
+
+
+@configclass
+class PerceptivePlayEnvCfg(PerceptiveEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 64
+        self.scene.terrain.max_init_terrain_level = 9
+        # Walk straight ahead at 0.6 m/s. play_interactive.py overwrites this with the keyboard.
+        command = self.commands.base_velocity
+        command.stand = command.turn = command.heading = command.arc = 0.0
+        command.omni = 1.0
+        command.omni_vx, command.omni_vy, command.omni_yaw = (0.6, 0.6), (0.0, 0.0), (0.0, 0.0)
+        self.curriculum.command_limits = None
+        self.events.add_base_mass = None
+        self.events.randomize_rigid_body_com = None
+        self.events.push_robot = None
