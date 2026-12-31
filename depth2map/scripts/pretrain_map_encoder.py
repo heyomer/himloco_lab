@@ -91,10 +91,12 @@ def main():
                 for k, v in result.items():
                     writer.add_scalar("Test_" + k.replace(" ", "_").replace("%", "percent"), v, i)
             trainer.save(log / "model.pt", i)
-    print(f"Saved {log / 'model.pt'}")
+    print(f"Saved {log / 'model.pt'}", flush=True)
+    return source
 
 
 if __name__ == "__main__":
-    main()
+    robots = main()
     if app:
+        robots.close()
         app.close()

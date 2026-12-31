@@ -25,7 +25,7 @@ CAMERA_HEIGHT = 0.43
 class DeceptionCfg:
     grass: float = 0.35  # share of the episodes
     water: float = 0.10
-    everywhere: float = 0.2  # share of those episodes with grass or water everywhere, otherwise in patches
+    everywhere: float = 0.05  # share of those episodes with grass or water everywhere, otherwise in patches
     grass_height: tuple[float, float] = (0.05, 0.30)
     grass_blades: float = 0.12  # standard deviation of the seen height, as a share of the grass height
     grass_gaps: float = 0.3  # largest share of the rays that reach the ground
@@ -83,8 +83,8 @@ class DeceptiveCamera:
         self.amount[ids] = torch.where(kind == CLEAN, 0.0, amount)
         self.gaps[ids] = self._u(n, 0.0, 1.0) * torch.where(kind == GRASS, d.grass_gaps, d.water_missing)
         self.threshold[ids] = torch.where(self._u(n, 0.0, 1.0) < d.everywhere, -10.0, self._u(n, -0.8, 0.8))
-        # Wave length of 2.5 to 8 m in a random direction, and a random phase.
-        angle, k = self._u(n, 0.0, 6.2832, 3), 6.2832 / self._u(n, 2.5, 8.0, 3)
+        # Wave length of 2 to 5 m in a random direction, and a random phase.
+        angle, k = self._u(n, 0.0, 6.2832, 3), 6.2832 / self._u(n, 2.0, 5.0, 3)
         self.waves[ids] = torch.stack((k * angle.cos(), k * angle.sin(), self._u(n, 0.0, 6.2832, 3)), dim=-1)
         bad = (self._u(n, 0.0, 1.0) < d.bad_mount).unsqueeze(1)
         self.shift[ids] = self._u(n, -1.0, 1.0, 3) * torch.where(bad, d.bad_mount_shift, noise.mount_shift)

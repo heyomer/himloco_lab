@@ -3,8 +3,8 @@
 | step | what learns | how | state |
 |---|---|---|---|
 | m01 | network that completes one image to a map | true maps of random terrain | trained |
-| m02 | camera estimator, blind estimator, selector | true ground below a walking blind policy | works in a small run, `scripts/train_fusion.py` |
-| m02 sharp | small U-Net behind the map of m02, as in START | L1 to the true map, m02 is frozen | planned |
+| m02 | camera estimator, blind estimator, selector | true ground below a walking blind policy | trained, `scripts/train_fusion.py` |
+| m02b | the same with more first steps into grass, and a small U-Net as in START | continues m02 | ready to train, `--resume` |
 | pre-training | map encoder, next footholds, steppable ground | walks of the blind policy, no reward | works in a small run, `scripts/pretrain_map_encoder.py` |
 | p01 | policy with the true map | PPO, from the blind policy v2 `model_10999` | ready to train, task `Unitree-Go2-Perceptive` |
 | j01 | policy with the map of m02 | PPO, true map with the chance tanh(CV of the episode rewards), as in START | planned |

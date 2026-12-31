@@ -167,6 +167,56 @@ class TerrainEstimator(nn.Module):
         return out, (blind_memory, camera_memory, selector_memory, age)
 
 
+class MapSharpener(nn.Module):
+    """Small U-Net behind the selector, as the second stage of START (arXiv 2512.13153). The estimators draw their maps from
+    one vector, which blurs the steps. This network sees them as images. It gets both maps, so it can also use what the
+    selected one has lost. Its output is a correction, which starts at zero."""
+
+    def __init__(self, query: QueryCfg | None = None):
+        super().__init__()
+        q = query or QueryCfg()
+        self.num_x = round(q.length / q.resolution) + 1
+        self.num_y = round(q.width / q.resolution) + 1
+
+        def block(a, b, stride=1):
+            return nn.Sequential(
+                nn.Conv2d(a, b, 3, stride=stride, padding=1), nn.GroupNorm(4, b), nn.SiLU(),
+                nn.Conv2d(b, b, 3, padding=1), nn.GroupNorm(4, b), nn.SiLU(),
+            )  # fmt: skip
+
+        self.down1, self.down2, self.down3 = block(6, 16), block(16, 32, 2), block(32, 48, 2)
+        self.up2, self.up1 = block(48 + 32, 32), block(32 + 16, 16)
+        self.out = nn.Conv2d(16, 2, 1)
+        nn.init.zeros_(self.out.weight)
+        nn.init.zeros_(self.out.bias)
+
+    def forward(self, out: dict) -> tuple[torch.Tensor, torch.Tensor]:
+        """Height and log variance (N, P) from the outputs (N, P) of ``TerrainEstimator``."""
+        log_variance = torch.log(out["variance"] + 1e-6)
+        x = torch.stack(
+            (
+                *((out[k] - CENTRE) / SCALE for k in ("height", "camera", "blind")),
+                log_variance / 4.0 + 1.5,
+                out["camera_log_variance"] / 4.0 + 1.5,
+                out["trust"],
+            ),
+            dim=1,
+        ).view(-1, 6, self.num_y, self.num_x)
+        a = self.down1(x)
+        b = self.down2(a)
+        c = self.down3(b)
+        b = self.up2(torch.cat((F.interpolate(c, size=b.shape[-2:], mode="nearest"), b), dim=1))
+        a = self.up1(torch.cat((F.interpolate(b, size=a.shape[-2:], mode="nearest"), a), dim=1))
+        change, wider = self.out(a).flatten(2).unbind(1)
+        return out["height"] + SCALE * change, (log_variance + wider).clamp(-10.6, -1.0)
+
+
+def sharp_loss(height: torch.Tensor, log_variance: torch.Tensor, ground: torch.Tensor) -> torch.Tensor:
+    """L1 for the height, as in START, and the likelihood of the error for the variance alone."""
+    error = (height - ground).abs()
+    return 10.0 * error.mean() + 0.05 * (log_variance + error.detach() ** 2 / log_variance.exp()).mean()
+
+
 @torch.no_grad()
 def prepare_images(net, grids: torch.Tensor) -> torch.Tensor:
     """Completed height, deviation and measured cells (K, 3, X, Y) of local grids, from the trained network of m01."""
@@ -182,8 +232,9 @@ def _map_loss(height, log_variance, truth, beta: float = 0.5):
     return (variance.detach() ** beta * loss).mean() * 10.0
 
 
-def estimator_loss(out: dict, ground: torch.Tensor, seen: torch.Tensor, state: torch.Tensor):
-    """``ground`` and ``seen`` (T, B, P): heights of the real ground and of the surface that the camera sees."""
+def estimator_loss(out: dict, ground, seen, state, weight: torch.Tensor | None = None):
+    """``ground`` and ``seen`` (T, B, P): heights of the real ground and of the surface that the camera sees.
+    ``weight`` (T, B) says how much a step counts for the selector."""
     s = out["state"]
     losses = {
         "blind map": _map_loss(out["blind"], out["blind_log_variance"], ground),
@@ -199,5 +250,6 @@ def estimator_loss(out: dict, ground: torch.Tensor, seen: torch.Tensor, state: t
 
     trust = out["trust_logit"]
     both = torch.stack((F.logsigmoid(trust) + log_likelihood("camera"), F.logsigmoid(-trust) + log_likelihood("blind")))
-    losses["selector"] = -0.2 * torch.logsumexp(both, dim=0).mean()
+    likelihood = torch.logsumexp(both, dim=0).mean(-1)
+    losses["selector"] = -0.2 * (likelihood.mean() if weight is None else (weight * likelihood).sum() / weight.sum())
     return sum(losses.values()), losses

@@ -21,6 +21,7 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument("--map", type=Path, required=True, help="model.pt of m01")
 parser.add_argument("--policy", type=Path, help="model_*.pt of the blind policy")
 parser.add_argument("--walks", type=Path, help="recorded walks, instead of Isaac Lab")
+parser.add_argument("--resume", type=Path, help="model.pt of an earlier m02 to continue with")
 parser.add_argument("--test", type=Path, help="other recorded walks for the evaluation")
 parser.add_argument("--task", default="Unitree-Go2-Velocity")
 parser.add_argument("--num_envs", type=int, default=1024)
@@ -61,6 +62,8 @@ def main():
 
         source, test = IsaacRobots(args.task, args.policy, args.num_envs, args.device, args.seed), None
     trainer = FusionTrainer(source, map_net, cfg, learning_rate=args.learning_rate, iterations=args.iterations)
+    if args.resume:
+        trainer.load(args.resume)
     log = args.logs / f"{datetime.now():%Y-%m-%d_%H-%M-%S}_{args.run_name}"
     log.mkdir(parents=True)
     try:
@@ -69,7 +72,7 @@ def main():
         writer = SummaryWriter(str(log))
     except ImportError:
         writer = None
-    count = sum(p.numel() for p in trainer.net.parameters())
+    count = sum(p.numel() for m in (trainer.net, trainer.sharpener) for p in m.parameters())
     print(f"{count:,} parameters, {source.num_envs} robots, {args.iterations} iterations, logs in {log}", flush=True)
     begin = time.time()
     for i in range(1, args.iterations + 1):
@@ -92,7 +95,8 @@ def main():
                 for k, v in result.items():
                     writer.add_scalar("Test_" + k.replace(" ", "_"), v, i)
             trainer.save(log / "model.pt", i)
-    print(f"Saved {log / 'model.pt'}")
+    print(f"Saved {log / 'model.pt'}", flush=True)
+    return source
 
 
 def len_walks(path) -> int:
@@ -103,6 +107,7 @@ def len_walks(path) -> int:
 
 
 if __name__ == "__main__":
-    main()
+    robots = main()
     if app:
+        robots.close()
         app.close()

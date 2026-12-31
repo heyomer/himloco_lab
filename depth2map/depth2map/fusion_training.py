@@ -6,7 +6,8 @@ import torch
 
 from .config import Config
 from .deception import CLEAN, GRASS, WATER, WORKING, DeceptionCfg, DeceptiveCamera
-from .estimators import TerrainEstimator, estimator_loss, prepare_images
+from .estimators import MapSharpener, TerrainEstimator, estimator_loss, prepare_images, sharp_loss
+from .footholds import steppable_cells
 from .model import MapNet
 from .raycast import Mesh
 from .robot import feet_in_base, roll_pitch_yaw, soles_from_gravity
@@ -49,6 +50,15 @@ class RecordedWalks:
         return out
 
 
+ENTRY_WEIGHT = 5.0
+SHARP_INPUTS = ("height", "variance", "camera", "camera_log_variance", "blind", "trust")
+
+
+def _foot_inside(data, below: float = -0.03) -> torch.Tensor:
+    """Whether (T, B) a foot is more than 3 cm below the surface of the grass that the camera sees."""
+    return ((data["foot_gap"] < below) & data["foot_covered"]).any(-1)
+
+
 class FusionTrainer:
     def __init__(self, source, map_net: MapNet, cfg: Config, deception: DeceptionCfg | None = None,
                  learning_rate: float = 1e-3, iterations: int = 3000):
@@ -56,22 +66,51 @@ class FusionTrainer:
         self.device = source.device
         self.camera = DeceptiveCamera(cfg, source.mesh, source.num_envs, self.device, deception)
         self.net = TerrainEstimator(cfg.query, cfg.grid).to(self.device)
-        self.optimizer = torch.optim.AdamW(self.net.parameters(), lr=learning_rate, weight_decay=1e-4)
+        self.sharpener = MapSharpener(cfg.query).to(self.device)
+        parameters = [*self.net.parameters(), *self.sharpener.parameters()]
+        self.optimizer = torch.optim.AdamW(parameters, lr=learning_rate, weight_decay=1e-4)
         self.schedule = torch.optim.lr_scheduler.LambdaLR(
             self.optimizer, lambda i: max(0.05, 0.5 * (1.0 + torch.cos(torch.tensor(3.1416 * min(1.0, i / iterations))).item()))
         )
         self.memory = self.net.start(source.num_envs, self.device)
+        self._start_entries()
+
+    def _start_entries(self):
+        # Steps since a foot was last inside the grass, and steps that still count more.
+        self.quiet = torch.zeros(self.source.num_envs, device=self.device)
+        self.watch = torch.zeros(self.source.num_envs, device=self.device)
+
+    def load(self, path):
+        """Continue with the networks of an earlier run. One from before the sharpener has none to load."""
+        state = torch.load(path, map_location=self.device, weights_only=True)
+        self.net.load_state_dict(state["model"])
+        if "sharpener" in state:
+            self.sharpener.load_state_dict(state["sharpener"])
+
+    def _entry_weight(self, batch, still: int = 25, watch: int = 25) -> torch.Tensor:
+        """Weight (T, B) of the steps: ``ENTRY_WEIGHT`` for half a second after a foot has gone below the seen surface of
+        the grass for the first time in half a second, otherwise 1."""
+        inside, rows = _foot_inside(batch), []
+        for now, start in zip(inside, batch["started"]):
+            self.quiet = torch.where(start, 0.0, self.quiet)
+            self.watch = torch.where(start, 0.0, self.watch)
+            self.watch = torch.where(now & (self.quiet >= still), float(watch), self.watch)
+            self.quiet = torch.where(now, 0.0, self.quiet + 1.0)
+            rows.append(torch.where(self.watch > 0.0, ENTRY_WEIGHT, 1.0))
+            self.watch = (self.watch - 1.0).clamp_min(0.0)
+        return torch.stack(rows)
 
     def use(self, source):
         """Continue with other robots, for a test. Returns what has to be given to ``restore``."""
-        old = self.source, self.camera, self.memory
+        old = self.source, self.camera, self.memory, self.quiet, self.watch
         self.source = source
         self.camera = DeceptiveCamera(self.cfg, source.mesh, source.num_envs, self.device, self.camera.d)
         self.memory = self.net.start(source.num_envs, self.device)
+        self._start_entries()
         return old
 
     def restore(self, old):
-        self.source, self.camera, self.memory = old
+        self.source, self.camera, self.memory, self.quiet, self.watch = old
 
     def _to_world(self, xy, data):
         c, s = data["yaw"].cos().unsqueeze(1), data["yaw"].sin().unsqueeze(1)
@@ -116,23 +155,29 @@ class FusionTrainer:
         place = torch.full((batch["obs"].shape[1],), -1, dtype=torch.long, device=ids.device)
         place[ids] = torch.arange(len(ids), device=ids.device)
         keep = (place[batch["env"]] >= 0).nonzero().squeeze(1)
-        part = {k: batch[k][:, ids] for k in ("obs", "started", "ground", "seen", "state")}
+        part = {k: batch[k][:, ids] for k in ("obs", "started", "ground", "seen", "state", "weight")}
         return part | {"images": batch["images"][keep], "step": batch["step"][keep], "env": place[batch["env"][keep]]}
 
     def train_step(self, steps: int = 50, minibatches: int = 4) -> dict[str, float]:
         """One second of walking and one pass over it. The robots are split, because every robot needs a whole second."""
         batch, total = self.rollout(steps), {}
+        batch["weight"] = self._entry_weight(batch)
         n = batch["obs"].shape[1]
         after = [m.clone() for m in self.memory]
         for ids in torch.randperm(n, device=self.device).chunk(minibatches):
             part = self._robots(batch, ids)
             out, memory = self._forward(part, tuple(m[ids] for m in self.memory))
-            loss, parts = estimator_loss(out, part["ground"], part["seen"], part["state"])
+            loss, parts = estimator_loss(out, part["ground"], part["seen"], part["state"], part["weight"])
+            # The images come every fifth step, so more maps of the same second would add little.
+            maps = {k: out[k][::5].detach().flatten(0, 1) for k in SHARP_INPUTS}
+            parts["sharp"] = sharp_loss(*self.sharpener(maps), part["ground"][::5].flatten(0, 1))
+            loss = loss + parts["sharp"]
             self.optimizer.zero_grad(set_to_none=True)
             loss.backward()
-            norm = torch.nn.utils.clip_grad_norm_(self.net.parameters(), 1.0)
-            if not torch.isfinite(norm):
-                raise FloatingPointError("The gradient of m02 is not finite.")
+            for module in (self.net, self.sharpener):
+                norm = torch.nn.utils.clip_grad_norm_(module.parameters(), 1.0)
+                if not torch.isfinite(norm):
+                    raise FloatingPointError("The gradient of m02 is not finite.")
             self.optimizer.step()
             for old, new in zip(after, memory):
                 old[ids] = new.detach()
@@ -148,9 +193,12 @@ class FusionTrainer:
         keep = []
         for _ in range(chunks):
             batch = self.rollout(steps)
+            self._entry_weight(batch)
             out, self.memory = self._forward(batch, self.memory)
-            keep.append({k: batch[k] for k in ("ground", "kind", "camera_state", "inside", "foot_gap", "foot_covered",
-                                               "started", "state")} | {k: out[k] for k in ("height", "camera", "blind", "trust")})  # fmt: skip
+            sharp = [self.sharpener({k: out[k][t] for k in SHARP_INPUTS})[0] for t in range(steps)]
+            out["sharp"] = torch.stack(sharp)
+            keep.append({k: batch[k] for k in ("ground", "seen", "kind", "camera_state", "inside", "foot_gap", "foot_covered",
+                                               "started", "state")} | {k: out[k] for k in ("height", "camera", "blind", "trust", "sharp")})  # fmt: skip
         data = {k: torch.cat([row[k] for row in keep]) for k in keep[0]}
         works = data["camera_state"] == WORKING
         groups = {
@@ -161,7 +209,7 @@ class FusionTrainer:
         }
         ahead = self.net.points[:, 0] > 0.3
         result = {}
-        errors = {k: 100.0 * (data[k] - data["ground"]).abs() for k in ("camera", "blind", "height")}
+        errors = {k: 100.0 * (data[k] - data["ground"]).abs() for k in ("camera", "blind", "height", "sharp")}
         for name, mask in groups.items():
             if not mask.any():
                 continue
@@ -169,36 +217,42 @@ class FusionTrainer:
                 for k, error in errors.items():
                     result[f"{name}/{part}/{'both' if k == 'height' else k}"] = error[mask][:, cells].mean().item()
                 result[f"{name}/{part}/trust"] = 100.0 * data["trust"][mask][:, cells].mean().item()
+        # Where the ground is not level: the places that the feet have to avoid.
+        edges = ~steppable_cells(data["ground"].flatten(0, 1), self.sharpener.num_y, self.sharpener.num_x).view_as(data["ground"])
+        edges &= groups["clean"].unsqueeze(-1)
+        for k in ("height", "sharp"):
+            result[f"edges/{'both' if k == 'height' else k}"] = errors[k][edges].mean().item()
         return result | self._reaction(data, ahead)
 
     @staticmethod
-    def _reaction(data, ahead: torch.Tensor, still: int = 25, watch: int = 25, below: float = -0.03) -> dict[str, float]:
-        """How fast the trust in the ground ahead falls once a foot goes below the seen surface of the grass. Near the
-        legs the trust is low anyway, as they know that ground themselves."""
-        inside = ((data["foot_gap"] < below) & data["foot_covered"]).any(-1)
-        trust, contact = data["trust"][..., ahead].mean(-1), ((data["state"][..., 7:11] > 0.5) & data["foot_covered"]).any(-1)
-        times, early, count = [], 0, 0
+    def _reaction(data, ahead: torch.Tensor, still: int = 25, watch: int = 25, fooled: float = 0.04) -> dict[str, float]:
+        """What happens around the first step into grass, when a foot goes below the seen surface after half a second
+        without that. An entry counts if the camera is fooled about the ground ahead by more than 4 cm on average, at the
+        entry and half a second later. This does not depend on the networks, so runs can be compared. The trust is that in
+        the ground ahead: near the legs it is low anyway, as they know that ground themselves."""
+        inside = _foot_inside(data)
+        trust = data["trust"][..., ahead].mean(-1)
+        error = 100.0 * (data["height"] - data["ground"])[..., ahead].abs().mean(-1)
+        wrong = (data["seen"] - data["ground"])[..., ahead].abs().mean(-1) > fooled
+        entries = []
         for b in range(inside.shape[1]):
             for t in inside[:, b].nonzero().squeeze(1).tolist():
                 if t < still or t + watch > len(inside) or inside[t - still : t, b].any():
                     continue
-                if data["started"][t - still : t + watch, b].any() or trust[t - 1, b] < 0.5:
+                if data["started"][t - still : t + watch, b].any() or not (wrong[t, b] and wrong[t + watch - 1, b]):
                     continue
-                count += 1
-                low = (trust[t : t + watch, b] < 0.5).nonzero().squeeze(1)
-                touch = contact[t : t + watch, b].nonzero().squeeze(1)
-                if len(low):
-                    times.append(20.0 * low[0].item())  # ms
-                    early += len(touch) == 0 or low[0].item() <= touch[0].item()
-        if not count:
+                entries.append((t, b))
+        if not entries:
             return {}
-        ms = torch.tensor(times).median().item() if times else float("nan")
-        return {"entry/count": float(count), "entry/noticed %": 100.0 * len(times) / count, "entry/median ms": ms,
-                "entry/before contact %": 100.0 * early / count}  # fmt: skip
+        result, (t, b) = {"entry/count": float(len(entries))}, torch.tensor(entries, device=inside.device).unbind(1)
+        for name, step in (("before", -1), ("after 40 ms", 2), ("after 480 ms", watch - 1)):
+            result[f"entry/distrust {name} %"] = 100.0 * (trust[t + step, b] < 0.5).float().mean().item()
+            result[f"entry/error {name} cm"] = error[t + step, b].mean().item()
+        return result
 
     def save(self, path, iteration: int):
         torch.save(
-            {"model": self.net.state_dict(), "map_net": self.map_net.state_dict(), "channels": self.map_net.channels,
+            {"model": self.net.state_dict(), "sharpener": self.sharpener.state_dict(), "map_net": self.map_net.state_dict(), "channels": self.map_net.channels,
              "config": asdict(self.cfg), "deception": asdict(self.camera.d), "iteration": iteration},
             path,
         )  # fmt: skip
@@ -206,14 +260,15 @@ class FusionTrainer:
 
 def table(result: dict[str, float]) -> str:
     """The evaluation as text: errors near the robot / ahead of it."""
-    lines = [f"  {'error in cm':10s}{'camera':>14s}{'blind':>14s}{'both':>14s}{'trust %':>14s}   (near / ahead)"]
+    lines = [f"  {'error in cm':10s}{'camera':>14s}{'blind':>14s}{'both':>14s}{'sharp':>14s}{'trust %':>14s}   (near / ahead)"]
     for name in ("clean", "grass", "water", "failed"):
         if f"{name}/near/both" in result:
-            cells = [f"{result[f'{name}/near/{k}']:5.1f} /{result[f'{name}/ahead/{k}']:5.1f}" for k in ("camera", "blind", "both", "trust")]
+            cells = [f"{result[f'{name}/near/{k}']:5.1f} /{result[f'{name}/ahead/{k}']:5.1f}" for k in ("camera", "blind", "both", "sharp", "trust")]
             lines.append(f"  {name:10s}" + "".join(f"{c:>14s}" for c in cells))
+    lines.append(f"  edges on clean ground: both {result['edges/both']:.1f}, sharp {result['edges/sharp']:.1f}")
     if "entry/count" in result:
-        lines.append(
-            f"  first step into grass: {result['entry/count']:.0f} times, noticed {result['entry/noticed %']:.0f} %, "
-            f"median {result['entry/median ms']:.0f} ms, before the foot touches the ground {result['entry/before contact %']:.0f} %"
-        )
+        times = ("before", "after 40 ms", "after 480 ms")
+        distrust = ", ".join(f"{result[f'entry/distrust {k} %']:.0f} % {k}" for k in times)
+        error = " / ".join(f"{result[f'entry/error {k} cm']:.1f}" for k in times)
+        lines.append(f"  first step into grass, {result['entry/count']:.0f} times: no trust in {distrust}; error ahead {error} cm")
     return "\n".join(lines)

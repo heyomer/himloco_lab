@@ -73,8 +73,28 @@ the same terrain. Mean error in cm, near the robot / more than 0.3 m ahead of it
 | water | 12.1 / 12.7 | 2.2 / 4.2 | 2.3 / 4.3 | 3 / 12 |
 | failed camera | 2.4 / 2.3 | 1.6 / 2.4 | 1.5 / 2.6 | 6 / 36 |
 
-The first step into grass is the weak point of this run. In 33 such steps the trust ahead fell below 50 % in about 6 of
-10, in the median 40 ms after the foot had gone below the seen surface. Grass of 5 to 10 cm was mostly missed.
+## Continue m02 for the first step into grass
+
+```bash
+python scripts/train_fusion.py --resume logs/<m02 run>/model.pt --map logs/<m01 run>/model.pt \
+  --policy <v2 run>/model_10999.pt --iterations 1500 --learning_rate 5e-4 --run_name m02b --headless
+```
+
+- The half second after the first step into grass counts five times for the selector, and the grass has more borders.
+- A small U-Net, the second stage of START, corrects the selected map (`sharp`).
+
+The run of 3000 iterations in Isaac Lab, and the same model after 300 more on recorded walks in MuJoCo, tested on 263 first
+steps into grass on other walks over the same terrain. The camera ahead was wrong by 14 to 15 cm.
+
+| | before | after 40 ms | after 480 ms |
+|---|---|---|---|
+| no trust in the camera, old / continued | 74 % / 84 % | 83 % / 90 % | 89 % / 92 % |
+| error of the map ahead, old / continued | 5.0 / 4.0 cm | 4.0 / 3.4 cm | 3.8 / 3.6 cm |
+
+Both suspect most of the grass before a foot is in it, as the simulated grass looks rough. Real grass may look different.
+On clean ground the error fell from 3.0 / 3.5 to 2.0 / 2.2 cm and to 1.8 / 1.9 cm with the U-Net, but the walks and the
+terrain of this test are closer to the additional training than to that in Isaac Lab. At edges the U-Net changed nothing
+(6.2 cm).
 
 ## Train the map encoder and the footholds before p01
 

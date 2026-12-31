@@ -39,6 +39,10 @@ class IsaacRobots:
         self.env.episode_length_buf = torch.randint_like(self.env.episode_length_buf, int(self.env.max_episode_length))
         self.fresh = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
 
+    def close(self):
+        """Close the simulation. Without this, the app hangs when it is closed."""
+        self.env.close()
+
     @torch.no_grad()
     def step(self):
         obs, critic, _, dones, *_ = self.env.step(self.policy(self.obs))
