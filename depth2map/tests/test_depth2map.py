@@ -103,7 +103,7 @@ class TestFusion:
         x = yaw.cos()[:, None] * points[:, 0] - yaw.sin()[:, None] * points[:, 1] + position[:, :1]
         y = yaw.sin()[:, None] * points[:, 0] + yaw.cos()[:, None] * points[:, 1] + position[:, 1:2]
         error = (height + position[:, 2:] - self.staircase(x, y)).abs()
-        assert height.shape == (n, 17 * 11) and variance.max() < 0.01
+        assert height.shape == (n, len(points)) == (n, 33 * 21) and variance.max() < 0.01
         # A cell of 4 cm cannot place a step better than that.
         assert (error < 0.005).float().mean() > 0.8 and error.max() < 0.15
 

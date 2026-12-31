@@ -26,6 +26,13 @@ class Mesh:
         )
         wp.synchronize_device(device)
 
+    @classmethod
+    def wrap(cls, mesh: wp.Mesh, device: str) -> "Mesh":
+        """Use a mesh that somebody else has loaded, such as the terrain of an Isaac Lab ray caster."""
+        out = cls.__new__(cls)
+        out.device, out._mesh = device, mesh
+        return out
+
     def cast(self, origins: torch.Tensor, directions: torch.Tensor, max_distance: float = 30.0) -> torch.Tensor:
         """Distance along unit rays (..., 3), -1 where nothing is hit."""
         shape = origins.shape[:-1]

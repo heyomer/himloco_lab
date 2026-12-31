@@ -90,9 +90,10 @@ class FusionCfg:
 
 @dataclass(frozen=True)
 class QueryCfg:
-    """Points of the map that the policy gets, the height scan of the h01 task."""
+    """Points of the map that the policy gets: the area of the height scan of the h01 task, but twice as dense, because
+    10 cm are too coarse to tell where a step ends."""
 
-    resolution: float = 0.1
+    resolution: float = 0.05
     length: float = 1.6
     width: float = 1.0
 

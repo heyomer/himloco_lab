@@ -3,8 +3,8 @@
 Terrain height map of the Go2 from a depth camera, after the neural mapping of AME-2 (arXiv 2601.08485).
 
 ```
-depth image -> points -> highest point per 4 cm cell -> network: height and variance -> map around the robot -> 17x11 heights for the policy
-                                                        (m01)                          (m02)
+depth image -> points -> highest point per 4 cm cell -> network: height and variance -> map around the robot -> 33x21 heights for the policy
+                                                        (m01)
 ```
 
 The network learns from ray-cast images of random terrain. It needs PyTorch, Warp and NumPy, not Isaac Sim, and no
@@ -31,7 +31,54 @@ If the GPU runs out of memory use `--batch 2048`. The printed errors are on terr
 | within 3 cm % | share of the measured cells |
 | inside 2 sigma % | cells whose error is below twice the predicted deviation, 95 is ideal |
 
-## Try the map on a recorded walk (m02)
+## Train two estimators and their selector (m02)
+
+```
+depth image -> m01 -> camera estimator (GRU) -> the surface that the camera sees ----\
+joints, IMU, last action, command -> blind estimator (GRU) -> the ground at the feet --> selector (GRU) -> map and trust
+```
+
+- The blind policy walks in Isaac Lab and does not learn. There is no reward: the true ground is known in simulation.
+- Every robot gets its own trouble: grass of 5 to 30 cm that hides the ground, water that looks like a hole, a camera
+  that fails for some seconds or was moved. The physics stays the same, so grass does not slow the legs down yet.
+- The camera estimator learns what the camera sees, also the top of the grass. The blind one learns the real ground. The
+  selector gives every point of the map a trust in the camera between 0 and 1. It learns from the real ground alone.
+- A foot below the surface that the camera saw, but without contact, shows the mistake before the foot has landed.
+- The map has 33x21 points, 5 cm apart, in the order of the height scan of Isaac Lab.
+
+```bash
+cd depth2map
+python scripts/train_fusion.py --map logs/<m01 run>/model.pt --policy <v2 run>/model_10999.pt --headless
+```
+
+`--num_envs 512` or `--minibatches 8` need less GPU memory. The run prints the errors in cm near the robot and ahead of
+it, for the camera, for the legs and for both together, and how fast the trust falls at the first step into grass.
+`model.pt` also holds the network of m01.
+
+Without Isaac Lab, on walks of the same policy in MuJoCo:
+
+```bash
+python scripts/record_walks.py <run>/exported/policy.pt --scene <unitree_mujoco>/unitree_robots/go2/scene_himloco.xml --walks 192 --seconds 30 --out train.npz
+python scripts/record_walks.py <run>/exported/policy.pt --scene <unitree_mujoco>/unitree_robots/go2/scene_himloco.xml --seed 2 --out test.npz
+python scripts/train_fusion.py --map logs/<m01 run>/model.pt --walks train.npz --test test.npz
+```
+
+A small run on a CPU, 600 updates of 4 minibatches with 96 minutes of walking of v2 in MuJoCo, tested on other walks over
+the same terrain. Mean error in cm, near the robot / more than 0.3 m ahead of it:
+
+| camera sees | camera estimator | blind estimator | both, selected | trust in the camera, % |
+|---|---|---|---|---|
+| the ground | 2.3 / 2.3 | 2.5 / 4.1 | 1.8 / 2.4 | 28 / 89 |
+| grass | 17.7 / 17.6 | 1.6 / 3.1 | 1.6 / 2.8 | 2 / 9 |
+| water | 12.1 / 12.7 | 2.2 / 4.2 | 2.3 / 4.3 | 3 / 12 |
+| failed camera | 2.4 / 2.3 | 1.6 / 2.4 | 1.5 / 2.6 | 6 / 36 |
+
+The first step into grass is the weak point of this run. In 33 such steps the trust ahead fell below 50 % in about 6 of
+10, in the median 40 ms after the foot had gone below the seen surface. Grass of 5 to 10 cm was mostly missed.
+
+The next steps (p01 and j01) are in [PLAN.md](PLAN.md).
+
+## Try the map on a recorded walk with fixed rules
 
 ```bash
 python scripts/evaluate_walk.py logs/<run>/model.pt --log <walk>.csv --scene <unitree_mujoco>/unitree_robots/go2/scene_stairs.xml --plot walk.png
