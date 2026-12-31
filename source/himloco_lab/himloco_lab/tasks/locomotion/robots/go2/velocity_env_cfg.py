@@ -436,9 +436,14 @@ class RewardsCfg:
     track_ang_vel_z = RewTerm(
         func=mdp.track_ang_vel_z_exp, weight=1.0, params={"command_name": "base_velocity", "std": math.sqrt(0.25)}
     )
-    # The first h01 run walked at only 82 % of the commanded speed. The score above hardly changes for small errors.
-    lin_vel_xy_error = RewTerm(func=mdp.lin_vel_xy_error, weight=-2.0, params={"command_name": "base_velocity"})
-    ang_vel_z_error = RewTerm(func=mdp.ang_vel_z_error, weight=-2.0, params={"command_name": "base_velocity"})
+    # The score above hardly changes for small errors. With -2.0 for both (v3), the robot began to fall on the stairs of
+    # the training after 1,300 iterations. Slow walking in MuJoCo comes mostly from the twisting and rolling friction of
+    # its feet (condim 6), which PhysX does not have.
+    lin_vel_xy_error = RewTerm(func=mdp.lin_vel_xy_error, weight=-1.0, params={"command_name": "base_velocity"})
+    ang_vel_z_error = RewTerm(func=mdp.ang_vel_z_error, weight=-0.5, params={"command_name": "base_velocity"})
+
+    # Times the step of 0.02 s, so 4 per fall. Without it, falling can pay off where the other penalties add up.
+    is_terminated = RewTerm(func=mdp.is_terminated, weight=-200.0)
 
     # -- base. On flat ground the weights add up to -10 and -0.5, as in e27 of unitree_rl_lab.
     base_linear_velocity = RewTerm(func=mdp.lin_vel_z_l2, weight=-2.0)
