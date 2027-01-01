@@ -17,12 +17,12 @@ HOLES = ["gaps", "beams", "stones"]
 
 # 40 columns, so 0.025 is one column.
 SHARES = {
-    # -- continuous ground, 25%
-    "flat": 0.10, "rough": 0.025, "wave": 0.025, "slope": 0.025, "slope_inv": 0.025, "rough_slope": 0.025, "rough_slope_inv": 0.025,
-    # -- stairs, 30%
-    "stairs_down": 0.15, "stairs_up": 0.15,
-    # -- height differences, 20%
-    "platform": 0.025, "pit": 0.025, "blocks": 0.05, "obstacles": 0.025, "thresholds": 0.025, "mixed": 0.05,
+    # -- continuous ground, 22.5%
+    "flat": 0.075, "rough": 0.025, "wave": 0.025, "slope": 0.025, "slope_inv": 0.025, "rough_slope": 0.025, "rough_slope_inv": 0.025,
+    # -- stairs, 20%
+    "stairs_down": 0.10, "stairs_up": 0.10,
+    # -- height differences, 17.5%
+    "platform": 0.025, "pit": 0.025, "blocks": 0.025, "obstacles": 0.025, "thresholds": 0.025, "mixed": 0.05,
 }  # fmt: skip
 
 
@@ -36,15 +36,15 @@ def _terrain():
         raise ValueError("Every terrain of the blind policy needs a share.")
     for name, share in SHARES.items():
         terrain.sub_terrains[name].proportion = share
-    # -- holes, 25%. The first value of each range is the easiest level.
+    # -- holes, 40%. The first value of each range is the easiest level.
     terrain.sub_terrains["gaps"] = him_terrains.MeshRingGapsTerrainCfg(
-        proportion=0.10, ring_width_range=(1.0, 0.6), gap_width_range=(0.06, 0.40)
+        proportion=0.15, ring_width_range=(1.0, 0.6), gap_width_range=(0.06, 0.30)
     )
     terrain.sub_terrains["beams"] = him_terrains.MeshRingGapsTerrainCfg(
-        proportion=0.05, ring_width_range=(0.45, 0.18), gap_width_range=(0.05, 0.26)
+        proportion=0.10, ring_width_range=(0.45, 0.20), gap_width_range=(0.05, 0.20)
     )
     terrain.sub_terrains["stones"] = him_terrains.MeshSteppingStonesTerrainCfg(
-        proportion=0.10, stone_width_range=(0.50, 0.20), gap_width_range=(0.05, 0.22)
+        proportion=0.15, stone_width_range=(0.50, 0.22), gap_width_range=(0.05, 0.18)
     )
     return terrain
 

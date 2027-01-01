@@ -134,6 +134,19 @@ python scripts/himloco_rsl_rl/train.py --task Unitree-Go2-Perceptive --headless 
 - If the GPU runs out of memory, use `agent.algorithm.micro_batch=4096`. The result stays the same.
 - Continue a run with `--resume --load_run <run>`. Then `--blind` and `--map_encoder` are not needed.
 
+**p02** starts from p01 with new terrain and a corrected rule for steppable ground:
+
+```bash
+python scripts/himloco_rsl_rl/train.py --task Unitree-Go2-Perceptive --headless --run_name p02 \
+  --start_from logs/himloco_rsl_rl/go2_perceptive/<p01 run>/model_9999.pt --max_iterations 3000
+```
+
+- After 10,000 iterations p01 was stuck at gaps of 8 to 10 cm (level 0.7 for gaps, 1.1 for beams, 2.0 for stones). The old
+  rule only asked whether the ground is level, so the floor of every wider hole counted as steppable. Now it never does.
+- Holes cover 40 % of the terrain instead of 25 %, with smaller steps between the levels. The hardest level has gaps of
+  30 cm, beams with gaps of 20 cm and stones with gaps of 18 cm, so the levels cannot be compared with those of p01.
+- For the first 50 iterations only the critic learns. The entropy bonus is half as large.
+
 ### Inference and Playback
 
 Run a trained policy for batch inference:

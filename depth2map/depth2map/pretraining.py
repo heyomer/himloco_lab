@@ -64,7 +64,7 @@ class MapPretrainer:
                 estimate = format_estimate(self.estimator(self.history.flatten(1)))
                 row["state"] = torch.cat((d["obs"], estimate), dim=-1)
                 row["truth"] = (mesh.height(at) - d["position"][:, 2:3]).clamp(-1.0, 0.6)
-                row["steppable"] = steppable_ground(mesh.height, at)
+                row["steppable"] = steppable_ground(mesh.height, at, whole_map=True)
             rows.append(row)
         full = {k: torch.stack([row[k] for row in rows]) for k in ("contact", "started", "soles", "base", "c", "s", "command")}
         landing, left, known = landing_labels(*(full[k] for k in ("contact", "started", "soles", "base", "c", "s")))

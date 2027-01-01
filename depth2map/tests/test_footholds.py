@@ -41,6 +41,34 @@ class TestLabels:
             assert steppable_ground(lambda p, k=slope: k * p[..., 0], xy).all().item() is ok or not ok
             assert steppable_ground(lambda p, k=slope: k * p[..., 0], xy).any().item() is ok
 
+    def test_the_floor_of_a_hole_is_not_steppable(self):
+        points = MapEncoder().points
+        for width in (0.1, 0.2, 0.3, 0.4):
+            def gap(p, w=width):
+                return torch.where((p[..., 0] - 0.1).abs() < w / 2, -0.6, 0.0)
+
+            for whole_map in (False, True):
+                good = steppable_ground(gap, points[None], whole_map=whole_map)[0]
+                assert not good[gap(points) < -0.3].any()
+                assert good[(points[:, 0] - 0.1).abs() > width / 2 + 0.05].all()
+            assert not steppable_cells(gap(points)[None], 21, 33)[0][gap(points) < -0.3].any()
+
+        # Between stepping stones, also where the channels cross.
+        def stones(p):
+            return torch.where(((p + 0.2) % 0.4 < 0.22).all(-1), 0.0, -0.6)
+
+        assert not steppable_ground(stones, points[None])[0][stones(points) < -0.3].any()
+        assert not steppable_cells(stones(points)[None], 21, 33)[0].view(21, 33)[4:-4, 4:-4][stones(points).view(21, 33)[4:-4, 4:-4] < -0.3].any()
+
+    def test_low_ground_is_still_steppable(self):
+        xy = torch.tensor([[0.0, 0.0], [0.1, 0.0]])[None]
+        # A valley between two stairs, a wide pit, and the lower side of a high platform.
+        valley = lambda p: torch.floor(p[..., 0].sub(0.05).abs().add(0.15) / 0.3) * 0.2  # noqa: E731
+        pit = lambda p: torch.where(p.abs().amax(-1) < 0.5, -0.6, 0.0)  # noqa: E731
+        platform = lambda p: torch.where(p[..., 0] > 0.2, 0.6, 0.0)  # noqa: E731
+        for ground in (valley, pit, platform):
+            assert steppable_ground(ground, xy).all()
+
     def test_next_landing(self):
         # 1 is contact. The bounce of one step is not a landing, and a reset hides what follows.
         line = torch.tensor([1, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 0, 1, 1.0])

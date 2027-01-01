@@ -28,7 +28,8 @@ def load_weights(path: str, device="cpu") -> dict:
 
 class PerceptiveActorCritic(HIMActorCritic):
     def __init__(self, num_actor_obs, num_critic_obs, num_one_step_obs, num_actions, blind_checkpoint: str | None = None,
-                 map_encoder_checkpoint: str | None = None, new_weight_scale: float = 0.01, **kwargs):
+                 map_encoder_checkpoint: str | None = None, start_checkpoint: str | None = None,
+                 new_weight_scale: float = 0.01, **kwargs):
         super().__init__(num_actor_obs, num_critic_obs, num_one_step_obs, num_actions, **kwargs)
         width_actor, width_critic = self.actor[0].out_features, self.critic[0].out_features
         self.encoder = MapEncoder()
@@ -41,6 +42,10 @@ class PerceptiveActorCritic(HIMActorCritic):
         self.critic_new = nn.Linear(SUMMARY + 4 + 1 + FOOTHOLDS + FOOT_MAPS, width_critic, bias=False)
         self.register_buffer("default_joint_pos", torch.tensor(DEFAULT_JOINT_POS), persistent=False)
         self.landing = None
+        self.trained = start_checkpoint is not None
+        if self.trained:
+            self.load_state_dict(load_weights(start_checkpoint)["model_state_dict"])
+            return
 
         if blind_checkpoint:
             missing, unexpected = self.load_state_dict(load_weights(blind_checkpoint)["model_state_dict"], strict=False)

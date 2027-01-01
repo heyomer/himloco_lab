@@ -13,13 +13,16 @@ class PerceptiveActorCriticCfg(HIMPPOActorCriticCfg):
     """model_*.pt of the blind policy, set with --blind."""
     map_encoder_checkpoint: str | None = None
     """model.pt of depth2map/scripts/pretrain_map_encoder.py, set with --map_encoder."""
+    start_checkpoint: str | None = None
+    """model_*.pt of an earlier perceptive policy, set with --start_from. Replaces the two above."""
     new_weight_scale: float = 0.01
 
 
 @configclass
 class PerceptivePPOCfg(HIMPPPOAlgorithmCfg):
     critic_only_iterations: int = 150
-    """Iterations in which the policy stays the blind one, while the critic gets used to the new terrain and rewards."""
+    """Iterations in which the policy stays the blind one, while the critic gets used to the new terrain and rewards.
+    With --start_from it is at most 50."""
     old_layer_rate: float = 0.3
     """Learning rate of the layers of the blind policy, as a share of that of the new parts."""
     start_rate: float = 2.0e-4
@@ -46,7 +49,7 @@ class PerceptiveRunnerCfg(PPORunnerCfg):
         value_loss_coef=1.0,
         use_clipped_value_loss=True,
         clip_param=0.2,
-        entropy_coef=0.01,
+        entropy_coef=0.005,  # with 0.01 the noise of p01 grew, which is bad for exact steps
         num_learning_epochs=5,
         num_mini_batches=4,
         learning_rate=1.0e-3,

@@ -4,9 +4,10 @@
 |---|---|---|---|
 | m01 | network that completes one image to a map | true maps of random terrain | trained |
 | m02 | camera estimator, blind estimator, selector | true ground below a walking blind policy | trained, `scripts/train_fusion.py` |
-| m02b | the same with more first steps into grass, and a small U-Net as in START | continues m02 | ready to train, `--resume` |
-| pre-training | map encoder, next footholds, steppable ground | walks of the blind policy, no reward | works in a small run, `scripts/pretrain_map_encoder.py` |
-| p01 | policy with the true map | PPO, from the blind policy v2 `model_10999` | ready to train, task `Unitree-Go2-Perceptive` |
+| m02b | the same with more first steps into grass, and a small U-Net as in START | continues m02 | postponed: after p02, on terrain with holes |
+| pre-training | map encoder, next footholds, steppable ground | walks of the blind policy, no reward | trained, `scripts/pretrain_map_encoder.py` |
+| p01 | policy with the true map | PPO, from the blind policy v2 `model_10999` | trained, task `Unitree-Go2-Perceptive`, does not cross holes |
+| p02 | the same with a corrected rule for steppable ground and more holes | PPO, from p01 `model_9999` | ready to train, `--start_from` |
 | j01 | policy with the map of m02 | PPO, true map with the chance tanh(CV of the episode rewards), as in START | planned |
 
 ## Decided for p01
@@ -32,7 +33,7 @@
 3. New inputs start with very small weights, not with zero, as zero would stop the gradient of the encoder.
 4. The critic learns alone for the first 100 to 200 iterations. Then a high learning rate for the new parts, a low one
    for the layers of v2.
-5. Stairs 30 %, gaps 10 %, stepping stones 10 % and beams 5 %, from easy to hard. The beams are rings around the start
+5. Stairs 20 %, gaps 15 %, stepping stones 15 % and beams 10 %, from easy to hard. The beams are rings around the start
    that are crossed, as in the stepping beams of START: with random headings nobody would stay on a beam along the way.
 
 **Footholds**

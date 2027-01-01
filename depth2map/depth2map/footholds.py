@@ -116,12 +116,33 @@ class MapEncoder(nn.Module):
         )
 
 
-def steppable_ground(height_at, xy: torch.Tensor, margin: float = 0.04, step: float = 0.03) -> torch.Tensor:
+HOLE_DEPTH = 0.45
+"""Ground this far below that on both sides is the floor of a hole. Two steps of a staircase stay below it."""
+
+
+def _in_hole(height_at, xy: torch.Tensor, here: torch.Tensor, reach: float = 0.48, spacing: float = 0.08) -> torch.Tensor:
+    """Whether world points (M, 2) with the height ``here`` lie in a hole: along one of four lines through the point the
+    ground is much higher on both sides within ``reach``. Stairs and the rim of a pit are higher on one side only."""
+    angle = torch.arange(8, device=xy.device) * (torch.pi / 4)
+    out = torch.arange(1, round(reach / spacing) + 1, device=xy.device) * spacing
+    rays = out.view(1, -1, 1) * torch.stack((angle.cos(), angle.sin()), dim=-1).unsqueeze(1)
+    high = (height_at(xy.view(-1, 1, 1, 2) + rays) > here.view(-1, 1, 1) + HOLE_DEPTH).any(-1)
+    return (high[:, :4] & high[:, 4:]).any(-1)
+
+
+def steppable_ground(height_at, xy: torch.Tensor, margin: float = 0.04, step: float = 0.03, whole_map: bool = False):
     """Whether the small round foot of the Go2 stands safely at world points (B, N, 2): the ground ``margin`` away differs
-    by less than ``step`` in all directions. This rules out edges, and slopes above about 37 degrees."""
+    by less than ``step`` in all directions, and the point is not on the floor of a hole. This rules out edges, and slopes
+    above about 37 degrees. With ``whole_map`` the N points are those of a map that shows the surroundings of a hole, so
+    only points far below the highest one have to be looked at again."""
     angle = torch.arange(8, device=xy.device) * (torch.pi / 4)
     around = xy.unsqueeze(-2) + margin * torch.stack((angle.cos(), angle.sin()), dim=-1)
-    return ((height_at(around) - height_at(xy).unsqueeze(-1)).abs() < step).all(-1)
+    here = height_at(xy)
+    good = ((height_at(around) - here.unsqueeze(-1)).abs() < step).all(-1)
+    check = good & (here < here.amax(-1, keepdim=True) - HOLE_DEPTH) if whole_map else good.clone()
+    if check.any():
+        good[check] = ~_in_hole(height_at, xy[check], here[check])
+    return good
 
 
 def next_landings(contact: torch.Tensor, started: torch.Tensor, min_air: int = 3) -> torch.Tensor:
@@ -170,11 +191,14 @@ def edge_distance(height_at, xy: torch.Tensor, radii=(0.025, 0.05, 0.075, 0.1), 
 
 
 def steppable_cells(height: torch.Tensor, num_y: int, num_x: int, step: float = 0.035) -> torch.Tensor:
-    """The rule of ``steppable_ground`` on the cells of a map (B, P) itself: every neighbour, 5 cm away, is about level."""
+    """The rules of ``steppable_ground`` on the cells of a map (B, P) itself: every neighbour, 5 cm away, is about level, and
+    the cell is not in a hole of up to 40 cm. A hole at the border of the map, whose other side is not in it, is missed."""
     image = height.view(-1, 1, num_y, num_x)
     padded = F.pad(image, (1, 1, 1, 1), mode="replicate")
     high, low = F.max_pool2d(padded, 3, stride=1), -F.max_pool2d(-padded, 3, stride=1)
-    return ((high - image < step) & (image - low < step)).flatten(1)
+    # Morphological closing: fills everything that is narrower than the window.
+    filled = -F.max_pool2d(-F.max_pool2d(image, 9, stride=1, padding=4), 9, stride=1, padding=4)
+    return ((high - image < step) & (image - low < step) & (filled - image < HOLE_DEPTH)).flatten(1)
 
 
 def load_estimator(path, device: str) -> nn.Module:

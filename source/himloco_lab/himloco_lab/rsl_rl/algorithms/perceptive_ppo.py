@@ -115,7 +115,7 @@ class PerceptivePPO(HIMPPO):
             index[step, ids] = torch.arange(len(ids), device=self.device) + len(maps) * len(ids)
             view = {k: x[k][step, ids] for k in ("base", "cos", "sin")}
             at = self.view.to_world(e.points.expand(len(ids), -1, -1), view)
-            maps.append(steppable_ground(self.view.mesh.height, at))
+            maps.append(steppable_ground(self.view.mesh.height, at, whole_map=True))
         self._steppable = torch.cat(maps)
         return {"to": landing.flatten(0, 1), "left": left.flatten(0, 1).float() / MAX_TIME, "known": known.flatten(0, 1),
                 "index": index.flatten()}  # fmt: skip
@@ -185,6 +185,8 @@ class PerceptivePPO(HIMPPO):
             self.learning_rate = self._first_rate
         high, low = self.prediction_coef
         coef = high + (low - high) * min(1.0, self.iteration / self.prediction_fade)
+        if critic_only and net.trained:
+            coef = 0.0  # a trained policy relies on the encoder, which must not change before the policy can follow
         sums, estimator_sums, updates = {}, {}, 0
 
         for _ in range(self.num_learning_epochs):

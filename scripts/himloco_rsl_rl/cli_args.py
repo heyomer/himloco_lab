@@ -34,6 +34,7 @@ def add_himloco_rsl_rl_args(parser: argparse.ArgumentParser):
     # -- networks that p01 starts from
     arg_group.add_argument("--blind", type=str, default=None, help="model_*.pt of the blind policy, for p01.")
     arg_group.add_argument("--map_encoder", type=str, default=None, help="model.pt of the pre-trained map encoder, for p01.")
+    arg_group.add_argument("--start_from", type=str, default=None, help="model_*.pt of an earlier perceptive policy, for a new run.")
     # -- logger arguments
     arg_group.add_argument(
         "--logger", type=str, default=None, choices={"wandb", "tensorboard", "neptune"}, help="Logger module to use."
@@ -83,7 +84,7 @@ def update_himloco_rsl_rl_cfg(agent_cfg, args_cli: argparse.Namespace):
         agent_cfg.load_run = args_cli.load_run
     if hasattr(args_cli, "checkpoint") and args_cli.checkpoint is not None:
         agent_cfg.load_checkpoint = args_cli.checkpoint
-    for argument, setting in (("blind", "blind_checkpoint"), ("map_encoder", "map_encoder_checkpoint")):
+    for argument, setting in (("blind", "blind_checkpoint"), ("map_encoder", "map_encoder_checkpoint"), ("start_from", "start_checkpoint")):
         path = getattr(args_cli, argument, None)
         if path is not None:
             if not hasattr(agent_cfg.policy, setting):
