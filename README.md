@@ -147,6 +147,21 @@ python scripts/himloco_rsl_rl/train.py --task Unitree-Go2-Perceptive --headless 
   30 cm, beams with gaps of 20 cm and stones with gaps of 18 cm, so the levels cannot be compared with those of p01.
 - For the first 50 iterations only the critic learns. The entropy bonus is half as large.
 
+**p03** starts from p02 in the same way, with `--run_name p03 --start_from <p02 run>/model_*.pt`. The robots on terrain with
+holes (40 %) get settings that fit it. All other terrain keeps those of the blind policy.
+
+| On gaps, beams and stones | before | p03 |
+|---|---|---|
+| Walking towards a heading | 30 % of the commands, any direction, 0.1 to 1.5 m/s | 70 %, within 46 degrees, 0.3 to 1.0 m/s |
+| Turning in place | 20 %, up to 2 rad/s | 5 %, up to 1 rad/s |
+| Backwards, sideways, diagonal | 30 % | 10 % |
+| Pushes | up to 1.0 m/s | up to 0.3 m/s |
+| Default pose while standing | -3.5 per rad | -0.1 per rad |
+| Free hip angle | 0.05 rad | 0.25 rad |
+
+The first gap around the start platform of the stones was up to 23 cm wide on levels 4 to 6, and is not wider than the
+other gaps now.
+
 ### Inference and Playback
 
 Run a trained policy for batch inference:

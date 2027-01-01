@@ -73,6 +73,13 @@ class PerceptiveRewardsCfg(RewardsCfg):
         params={"target_height": BASE_HEIGHT, "sensor_cfg": SceneEntityCfg("base_height_scanner")},
     )
 
+    def __post_init__(self):
+        # The same as for the blind policy, except for the robots on terrain with holes.
+        self.joint_pos.func = footholds.joint_position_penalty
+        self.joint_pos.params["terrain_names"] = HOLES
+        self.hip_deviation.func = footholds.hip_deviation
+        self.hip_deviation.params |= {"terrain_names": HOLES, "hole_free_angle": 0.25}  # rad, 8 cm at the foot
+
 
 @configclass
 class PerceptiveTerminationsCfg(TerminationsCfg):
@@ -92,6 +99,10 @@ class PerceptiveEnvCfg(RobotEnvCfg):
         self.scene.terrain.max_init_terrain_level = 3
         # The critic judges single footholds now, for which +-10 cm of noise are too much.
         self.observations.critic.height_scanner.noise = None
+        # Walk ahead on terrain with holes instead of turning and side steps, and do not get pushed off the stones there.
+        self.commands.base_velocity.careful_terrains = HOLES
+        self.events.push_robot.func = footholds.push_robots
+        self.events.push_robot.params |= {"terrain_names": HOLES, "hole_scale": 0.3}
         # The blind policy has been through this ramp.
         self.curriculum.landing_penalties = None
 
@@ -106,6 +117,7 @@ class PerceptivePlayEnvCfg(PerceptiveEnvCfg):
         command = self.commands.base_velocity
         command.stand = command.turn = command.heading = command.arc = 0.0
         command.omni = 1.0
+        command.careful_terrains = []
         command.omni_vx, command.omni_vy, command.omni_yaw = (0.6, 0.6), (0.0, 0.0), (0.0, 0.0)
         self.curriculum.command_limits = None
         self.events.add_base_mass = None

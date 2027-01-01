@@ -72,7 +72,8 @@ def stepping_stones_terrain(difficulty: float, cfg: him_terrains_cfg.MeshSteppin
         for j in range(count):
             x = start + i * pitch + np.random.uniform(-shift, shift)
             y = start + j * pitch + np.random.uniform(-shift, shift)
-            if max(abs(x - center[0]), abs(y - center[1])) < platform:
+            # Without the stones that are only partly covered by the platform, the first gap would be much wider.
+            if max(abs(x - center[0]), abs(y - center[1])) + width / 2 <= platform:
                 continue
             top = np.random.uniform(-uneven, uneven)
             meshes.append(_box(x - width / 2, x + width / 2, y - width / 2, y + width / 2, top, bottom))

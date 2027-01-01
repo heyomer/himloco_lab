@@ -56,6 +56,22 @@ def _terrain_column_names(env: ManagerBasedRLEnv) -> list[str] | None:
     return [names[np.min(np.where(i / generator.num_cols + 0.001 < edges)[0])] for i in range(generator.num_cols)]
 
 
+def on_terrain(env: ManagerBasedRLEnv, terrain_names: Sequence[str]) -> torch.Tensor:
+    """Which robots were put on one of these sub-terrains. A robot keeps its column for the whole training."""
+    masks = env.__dict__.setdefault("_on_terrain", {})
+    key = tuple(terrain_names)
+    if key not in masks:
+        names = _terrain_column_names(env)
+        if names is None:
+            masks[key] = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+        else:
+            columns = torch.tensor([name in key for name in names], device=env.device)
+            if not columns.any():
+                raise ValueError(f"None of {list(key)} is in the terrain.")
+            masks[key] = columns[env.scene.terrain.terrain_types]
+    return masks[key]
+
+
 class terrain_levels_walk(ManagerTermBase):
     """Terrain levels from how far each robot walked with its heading commands.
 

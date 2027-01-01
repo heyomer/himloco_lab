@@ -39,6 +39,14 @@ class MixedVelocityCommand(UniformVelocityCommand):
         self.vx_limit = cfg.start_vx_limit
         self.yaw_limit = cfg.start_yaw_limit
         self._shares = torch.tensor([cfg.stand, cfg.turn, cfg.heading, cfg.arc, cfg.omni], device=self.device)
+        self._careful_shares = torch.tensor(cfg.careful_shares, device=self.device)
+        if len(self._careful_shares) != len(self._shares):
+            raise ValueError("careful_shares needs one value for each of the five kinds.")
+        self._careful = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        if cfg.careful_terrains:
+            from ..curriculums import on_terrain
+
+            self._careful = on_terrain(env, cfg.careful_terrains)
         # Terrain curriculum, for the current episode.
         self.commanded_distance = torch.zeros(self.num_envs, device=self.device)
         self.walked_distance = torch.zeros(self.num_envs, device=self.device)
@@ -100,7 +108,9 @@ class MixedVelocityCommand(UniformVelocityCommand):
         def uniform(lower: float, upper: float) -> torch.Tensor:
             return torch.empty(n, device=self.device).uniform_(lower, upper)
 
-        kind = torch.multinomial(self._shares, n, replacement=True)
+        careful = self._careful[env_ids]
+        shares = torch.where(careful.unsqueeze(1), self._careful_shares, self._shares)
+        kind = torch.multinomial(shares, 1).squeeze(1)
         sign = torch.where(uniform(0.0, 1.0) < 0.5, -1.0, 1.0)
         command = torch.zeros(n, 3, device=self.device)
         turn, heading, arc, omni = (kind == k for k in (TURN, HEADING, ARC, OMNI))
@@ -114,9 +124,20 @@ class MixedVelocityCommand(UniformVelocityCommand):
         side[:, 0] = torch.where(slow, low, side[:, 0])
         command = torch.where(omni.unsqueeze(1), side, command)
 
+        ahead = uniform(-torch.pi, torch.pi)
+        if careful.any():
+            # Where every step has to fit: walk about straight ahead, neither very slowly nor fast.
+            low_vx, high_vx = self.cfg.careful_vx
+            forward = careful & (heading | arc)
+            command[:, 0] = torch.where(forward, uniform(low_vx, min(high_vx, self.vx_limit)), command[:, 0])
+            limit = self.cfg.careful_yaw
+            command[:, 2] = torch.where(careful & turn, sign * uniform(low, limit), command[:, 2])
+            turned = self.robot.data.heading_w[env_ids] + uniform(-1.0, 1.0) * self.cfg.careful_heading
+            ahead = torch.where(careful, math_utils.wrap_to_pi(turned), ahead)
+
         self.kind[env_ids] = kind
         self.vel_command_b[env_ids] = command
-        self.heading_target[env_ids] = uniform(-torch.pi, torch.pi)
+        self.heading_target[env_ids] = ahead
         self.is_heading_env[env_ids] = heading
         self.is_standing_env[env_ids] = kind == STAND
 
@@ -151,6 +172,17 @@ class MixedVelocityCommandCfg(UniformVelocityCommandCfg):
     omni_vx: tuple[float, float] = (-0.6, 1.0)
     omni_vy: tuple[float, float] = (-0.5, 0.5)
     omni_yaw: tuple[float, float] = (-0.5, 0.5)
+
+    careful_terrains: list[str] = []
+    """Sub-terrains with holes, where the robots get the commands below instead."""
+    careful_shares: tuple[float, ...] = (0.10, 0.05, 0.70, 0.05, 0.10)
+    """Shares of stand, turn, heading, arc and omni."""
+    careful_vx: tuple[float, float] = (0.3, 1.0)
+    """Speed of the heading and arc commands [m/s]."""
+    careful_yaw: float = 1.0
+    """Fastest turn in place [rad/s]."""
+    careful_heading: float = 0.8
+    """Largest angle between the heading of the robot and the new one it is steered to [rad]."""
 
     limit_ranges: UniformVelocityCommandCfg.Ranges = MISSING
     """Joystick range of the deployed controller, written to deploy.yaml."""

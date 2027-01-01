@@ -5,13 +5,15 @@ from __future__ import annotations
 import torch
 from typing import TYPE_CHECKING
 
+from isaaclab.envs.mdp import push_by_setting_velocity
 from isaaclab.managers import ManagerTermBase, SceneEntityCfg
 
 import himloco_lab.perception  # noqa: F401  makes depth2map importable
 from depth2map.footholds import steppable_ground
 from depth2map.raycast import Mesh
 
-from .curriculums import _terrain_column_names
+from . import rewards
+from .curriculums import on_terrain
 from .rewards import velocity_tracking
 
 if TYPE_CHECKING:
@@ -102,14 +104,56 @@ class foot_in_hole(ManagerTermBase):
 
     def __init__(self, cfg, env: ManagerBasedRLEnv):
         super().__init__(cfg, env)
-        names = _terrain_column_names(env) or []
-        columns = torch.tensor([name in cfg.params["terrain_names"] for name in names], device=env.device)
-        if not columns.any():
-            raise ValueError(f"None of {cfg.params['terrain_names']} is in the terrain.")
-        self._columns = columns
+        self._columns = on_terrain(env, cfg.params["terrain_names"])
 
     def __call__(
         self, env: ManagerBasedRLEnv, terrain_names: list[str], asset_cfg: SceneEntityCfg, depth: float
     ) -> torch.Tensor:
         low = _soles(env, asset_cfg)[..., 2].amin(dim=1) < env.scene.env_origins[:, 2] - depth
-        return low & self._columns[env.scene.terrain.terrain_types]
+        return low & self._columns
+
+
+def joint_position_penalty(
+    env: ManagerBasedRLEnv,
+    terrain_names: list[str],
+    asset_cfg: SceneEntityCfg,
+    stand_still_scale: float,
+    foot_sensor_name: str,
+) -> torch.Tensor:
+    """``rewards.joint_position_penalty``, but on terrain with holes never with the larger scale of a standing robot. On
+    stones of equal height it would pull the feet back to the default pose, and so off the stones."""
+    usual = rewards.joint_position_penalty(env, asset_cfg, stand_still_scale, foot_sensor_name)
+    free = rewards.joint_position_penalty(env, asset_cfg, 1.0, foot_sensor_name)
+    return torch.where(on_terrain(env, terrain_names), free, usual)
+
+
+def hip_deviation(
+    env: ManagerBasedRLEnv,
+    terrain_names: list[str],
+    hole_free_angle: float,
+    command_name: str,
+    asset_cfg: SceneEntityCfg,
+    free_angle: float,
+    free_angle_per_speed: float,
+) -> torch.Tensor:
+    """``rewards.hip_deviation``, with a wider free range on terrain with holes, where the feet have to go to the side."""
+    usual = rewards.hip_deviation(env, command_name, asset_cfg, free_angle, free_angle_per_speed)
+    wide = rewards.hip_deviation(env, command_name, asset_cfg, hole_free_angle, free_angle_per_speed)
+    return torch.where(on_terrain(env, terrain_names), wide, usual)
+
+
+def push_robots(
+    env: ManagerBasedRLEnv,
+    env_ids: torch.Tensor,
+    terrain_names: list[str],
+    hole_scale: float,
+    velocity_range: dict[str, tuple[float, float]],
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+):
+    """``push_by_setting_velocity``, weaker by ``hole_scale`` on terrain with holes, where there is no room for a step to
+    the side."""
+    holes = on_terrain(env, terrain_names)[env_ids]
+    for ids, scale in ((env_ids[~holes], 1.0), (env_ids[holes], hole_scale)):
+        if len(ids) > 0:
+            scaled = {k: (scale * low, scale * high) for k, (low, high) in velocity_range.items()}
+            push_by_setting_velocity(env, ids, scaled, asset_cfg)
