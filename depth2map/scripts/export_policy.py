@@ -4,8 +4,8 @@
 
 Writes <run>/exported/policy_map.pt (TorchScript). It needs PyTorch, but no Isaac Lab and no GPU.
 
-Inputs: the 6 newest observations (1, 270), the map (1, 693) as height of the ground relative to the base, and whether there
-is a map (1, 1). Without one, the policy walks blind as in the training.
+Inputs: the 6 newest observations (1, 270), the map (1, 693) as height of the ground relative to the base, whether there is a
+map (1, 1), and the deviation of the map (1, 693) [m]. Without a map, the policy walks blind as in the training.
 Outputs: the action (1, 12), and what the map encoder says, only to look at:
     steppable (1, 693)   chance that a point of the map is steppable ground
     attention (1, 187)   how much the policy looks at each cell of 10 x 10 cm, mean of the 4 heads, sum 1
@@ -33,7 +33,7 @@ REACH = 0.15
 class PolicyWithMap(nn.Module):
     """``PerceptiveActorCritic.act_inference`` of himloco_lab, built from a checkpoint without Isaac Lab."""
 
-    def __init__(self, path: str, deviation: float = 0.012):
+    def __init__(self, path: str):
         super().__init__()
         weights = torch.load(path, map_location="cpu", weights_only=True)["model_state_dict"]
         if "actor_new.weight" not in weights:
@@ -48,16 +48,15 @@ class PolicyWithMap(nn.Module):
             layer.load_state_dict({k: weights[f"actor.{i}.{k}"] for k in ("weight", "bias")})
         self.actor_new = nn.Linear(weights["actor_new.weight"].shape[1], sizes[0][0], bias=False)
         self.actor_new.load_state_dict({"weight": weights["actor_new.weight"]})
-        self.deviation = deviation
         self.register_buffer("default_joint_pos", torch.tensor(DEFAULT_JOINT_POS), persistent=False)
         self.eval().requires_grad_(False)
 
-    def forward(self, history: torch.Tensor, ground: torch.Tensor, has_map: torch.Tensor):
+    def forward(self, history: torch.Tensor, ground: torch.Tensor, has_map: torch.Tensor, deviation: torch.Tensor):
         obs, net = history[:, :45], self.encoder
         state = torch.cat((obs, format_estimate(self.estimator(history))), dim=-1)
         # As in the training (TerrainView): a flat map that is very unsure means that there is none.
         height = torch.where(has_map > 0.5, ground.clamp(-1.0, 0.6), CENTRE)
-        sure = confidence(torch.where(has_map > 0.5, self.deviation, 0.3).expand_as(height).square())
+        sure = confidence(torch.where(has_map > 0.5, deviation, 0.3).square())
         summary, steppable, landing = net(height, sure, state)
         soles = soles_from_gravity(feet_in_base(obs[:, 9:21] + self.default_joint_pos), obs[:, 6:9])
         values = net.foot_values(height, steppable, landing, reach=REACH)
@@ -95,7 +94,7 @@ def main():
     def example(has_map):
         history = 0.1 * torch.randn(1, 270)
         history[:, 8::45] = -1.0  # gravity
-        return history, CENTRE + 0.1 * torch.randn(1, 693), torch.full((1, 1), has_map)
+        return history, CENTRE + 0.1 * torch.randn(1, 693), torch.full((1, 1), has_map), 0.1 * torch.rand(1, 693)
 
     program = torch.jit.trace(policy, example(1.0), check_inputs=[example(0.0), example(1.0)])
     for has_map in (0.0, 1.0):

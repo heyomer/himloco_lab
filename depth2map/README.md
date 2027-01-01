@@ -96,6 +96,28 @@ On clean ground the error fell from 3.0 / 3.5 to 2.0 / 2.2 cm and to 1.8 / 1.9 c
 terrain of this test are closer to the additional training than to that in Isaac Lab. At edges the U-Net changed nothing
 (6.2 cm).
 
+## Use the map while the robot walks
+
+`scripts/run_map.py` gets depth images and the measurements of the policy over DDS and sends the map to `go2_ctrl`, 50 times
+per second on one CPU core. The branch `perceptive-policy` of `unitree_mujoco` simulates the camera and shows the error.
+
+```bash
+python scripts/run_map.py logs/<m02 run>/model.pt                   # the memory of m02
+python scripts/run_map.py logs/<m02 run>/model.pt --method fusion   # m01 and the rules of AME-2, needs the position
+```
+
+How many of 12 robots crossed the terrain with the policy p03b `model_1500` at 0.6 m/s, in MuJoCo:
+
+| map | gaps, level 2 / 5 / 9 | beams | stones |
+|---|---|---|---|
+| true ground, level 5 | 100 % | 100 % | 100 % |
+| m02 (trained without holes), level 5 | 0 % | 0 % | 0 % |
+| fusion | 92 / 92 / 67 % | 75 / 58 / 0 % | 100 / 100 / 92 % |
+| fusion, position drifts by 3 % of the way | 75 / 75 / 58 % | 75 / 50 / 0 % | 92 / 58 / 33 % |
+
+m02 has never seen a hole and shows 0 to 4 % of them, although m01 finds 52 to 93 % in a single image. It has to be trained on
+terrain with holes before the policy can use it.
+
 ## Train the map encoder and the footholds before p01
 
 The policy of p01 will get a summary of the map, the ground around its feet, and for every foot where it is going to land
