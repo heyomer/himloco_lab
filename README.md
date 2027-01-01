@@ -160,6 +160,14 @@ holes (40 %) get settings that fit it. All other terrain keeps those of the blin
 | Free hip angle | 0.05 rad | 0.25 rad |
 | Robots without a map | 20 %, as everywhere | none |
 
+**Why do robots fall?** This walks a policy in the training environment for a few minutes, without training, and prints the
+falls on gaps, beams and stones by command, level, place, friction and so on. Action noise, pushes, the external force and the
+errors of the map are each off for one half of the robots. It saves `falls.txt` and `falls.json` next to the model.
+
+```bash
+python scripts/himloco_rsl_rl/diagnose_falls.py --checkpoint logs/himloco_rsl_rl/go2_perceptive/<run>/model_*.pt --headless
+```
+
 The first gap around the start platform of the stones was up to 23 cm wide on levels 4 to 6, and is not wider than the
 other gaps now.
 
