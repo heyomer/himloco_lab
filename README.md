@@ -214,6 +214,15 @@ The script generates files in the log directory, including:
 - `policy.pt` - TorchScript JIT model (single file deployment)
 - `encoder.onnx` & `policy.onnx` - ONNX format (separate models)
 
+A policy with a map is exported on its own. This needs neither Isaac Lab nor a GPU:
+
+```bash
+python depth2map/scripts/export_policy.py logs/himloco_rsl_rl/go2_perceptive/<run>/model_3000.pt
+```
+
+It writes `exported/policy_map.pt` next to the checkpoint, for the branch `perceptive-deploy` of `unitree_rl_lab`. The file also
+returns what the map encoder says, and the branch `perceptive-policy` of `unitree_mujoco` draws it.
+
 ## Deployment Guide
 
 After model training, you need to verify the trained policy in Mujoco (Sim2Sim) to test model performance.
