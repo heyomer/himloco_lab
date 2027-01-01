@@ -96,6 +96,8 @@ class PerceptiveEnvCfg(RobotEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         self.scene.terrain.terrain_generator = _terrain()
+        # The parent has only set this for its own terrain. Without it every tile gets a random type and difficulty.
+        self.scene.terrain.terrain_generator.curriculum = True
         self.scene.terrain.max_init_terrain_level = 3
         # The critic judges single footholds now, for which +-10 cm of noise are too much.
         self.observations.critic.height_scanner.noise = None

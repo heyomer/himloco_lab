@@ -141,8 +141,8 @@ python scripts/himloco_rsl_rl/train.py --task Unitree-Go2-Perceptive --headless 
   --start_from logs/himloco_rsl_rl/go2_perceptive/<p01 run>/model_9999.pt --max_iterations 3000
 ```
 
-- After 10,000 iterations p01 was stuck at gaps of 8 to 10 cm (level 0.7 for gaps, 1.1 for beams, 2.0 for stones). The old
-  rule only asked whether the ground is level, so the floor of every wider hole counted as steppable. Now it never does.
+- The old rule for steppable ground only asked whether the ground is level, so the floor of every hole wider than 8 cm
+  counted as steppable. Now it never does.
 - Holes cover 40 % of the terrain instead of 25 %, with smaller steps between the levels. The hardest level has gaps of
   30 cm, beams with gaps of 20 cm and stones with gaps of 18 cm, so the levels cannot be compared with those of p01.
 - For the first 50 iterations only the critic learns. The entropy bonus is half as large.
@@ -159,6 +159,12 @@ holes (40 %) get settings that fit it. All other terrain keeps those of the blin
 | Default pose while standing | -3.5 per rad | -0.1 per rad |
 | Free hip angle | 0.05 rad | 0.25 rad |
 | Robots without a map | 20 %, as everywhere | none |
+
+**The terrain of p01, p02 and p03 was not sorted.** `curriculum` was off in the terrain of the perceptive task, so every tile
+had a random type and difficulty. The terrain levels of these runs mean nothing, the settings for holes reached robots on
+other terrain, and about 40 % of the robots (25 % in p01) were reset as soon as they walked 20 cm down a slope or stairs. The
+policies still learned to use the map: in MuJoCo p01 and later cross gaps and beams of every level. Runs from p04 on have the
+sorted terrain, and the code refuses to start without it.
 
 **Why do robots fall?** This walks a policy in the training environment for a few minutes, without training, and prints the
 falls on gaps, beams and stones by command, level, place, friction and so on. Action noise, pushes, the external force and the

@@ -50,6 +50,9 @@ def _terrain_column_names(env: ManagerBasedRLEnv) -> list[str] | None:
     generator = env.scene.terrain.cfg.terrain_generator
     if env.scene.terrain.cfg.terrain_type != "generator" or generator is None:
         return None
+    if not generator.curriculum:
+        # Every tile has a random type then, so the columns have no names and the rows no level.
+        raise ValueError("The terrain is not sorted by type and level. Set terrain_generator.curriculum = True.")
     names = list(generator.sub_terrains)
     shares = np.array([cfg.proportion for cfg in generator.sub_terrains.values()])
     edges = np.cumsum(shares / shares.sum())

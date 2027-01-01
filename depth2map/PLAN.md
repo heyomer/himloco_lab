@@ -6,9 +6,10 @@
 | m02 | camera estimator, blind estimator, selector | true ground below a walking blind policy | trained, `scripts/train_fusion.py` |
 | m02b | the same with more first steps into grass, and a small U-Net as in START | continues m02 | postponed: after p02, on terrain with holes |
 | pre-training | map encoder, next footholds, steppable ground | walks of the blind policy, no reward | trained, `scripts/pretrain_map_encoder.py` |
-| p01 | policy with the true map | PPO, from the blind policy v2 `model_10999` | trained, task `Unitree-Go2-Perceptive`, does not cross holes |
-| p02 | the same with a corrected rule for steppable ground and more holes | PPO, from p01 `model_9999` | trained or in training, `--start_from` |
-| p03 | commands, pushes and two rewards that fit terrain with holes | PPO, from p02 | ready to train, after a look at p02 |
+| p01 | policy with the true map | PPO, from the blind policy v2 `model_10999` | trained, task `Unitree-Go2-Perceptive`, terrain was not sorted |
+| p02 | the same with a corrected rule for steppable ground and more holes | PPO, from p01 `model_9999` | trained, terrain was not sorted |
+| p03 | commands, pushes and two rewards that fit terrain with holes | PPO, from p02 | trained, terrain was not sorted |
+| p04 | p03 on terrain that is sorted by type and level | PPO, from p03b `model_1500` | ready to train, `--start_from` |
 | j01 | policy with the map of m02 | PPO, true map with the chance tanh(CV of the episode rewards), as in START | planned |
 
 ## Decided for p01
