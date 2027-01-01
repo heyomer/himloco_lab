@@ -12,9 +12,10 @@ from depth2map.robot import DEFAULT_JOINT_POS, feet_in_base, roll_pitch_yaw, sol
 
 
 class TerrainView:
-    def __init__(self, env, points: torch.Tensor, num_y: int, num_x: int, missing: float = 0.2):
+    def __init__(self, env, points: torch.Tensor, num_y: int, num_x: int, missing: float = 0.2,
+                 can_miss: torch.Tensor | None = None):
         """``points`` (P, 2) of the map in the heading frame. A share ``missing`` of the robots walks without a map, which
-        is drawn again for every episode."""
+        is drawn again for every episode. Robots that are False in ``can_miss`` (B) always have one."""
         self.env, self.points, self.shape, self.missing = env, points, (num_y, num_x), missing
         self.device = points.device
         self.mesh = Mesh.wrap(env.scene.sensors["contact_forces"]._ground, str(self.device))
@@ -22,6 +23,7 @@ class TerrainView:
         self._default = torch.tensor(DEFAULT_JOINT_POS, device=self.device)
         n, p = env.num_envs, len(points)
         self.off = torch.zeros(n, dtype=torch.bool, device=self.device)
+        self.can_miss = torch.ones_like(self.off) if can_miss is None else can_miss
         self.deviation = torch.zeros(n, p, device=self.device)
         self.error = torch.zeros(n, p, device=self.device)
         self._first = True
@@ -38,7 +40,7 @@ class TerrainView:
             level = torch.empty(n, 1, device=self.device).uniform_(-5.3, -3.5)
             self.deviation[ids] = torch.exp(level + 0.6 * self._smooth(n, 4, 5)).clamp(0.004, 0.15)
             self.error[ids] = self._smooth(n, 7, 10)
-            self.off[ids] = torch.rand(n, device=self.device) < self.missing
+            self.off[ids] = (torch.rand(n, device=self.device) < self.missing) & self.can_miss[ids]
         # A time constant of about one second.
         self.error = 0.98 * self.error + 0.199 * self._smooth(len(self.error), 7, 10)
 

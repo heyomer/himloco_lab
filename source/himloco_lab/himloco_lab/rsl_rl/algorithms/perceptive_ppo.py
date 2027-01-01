@@ -30,7 +30,8 @@ MAPS = ("truth", "height", "sure")
 class PerceptivePPO(HIMPPO):
     def __init__(self, actor_critic, critic_only_iterations: int = 150, old_layer_rate: float = 0.3, start_rate: float = 2e-4,
                  prediction_coef: tuple[float, float] = (1.0, 0.1), prediction_fade: int = 3000,
-                 approach_penalty: float = 0.5, missing_maps: float = 0.2, micro_batch: int = 8192, **kwargs):
+                 approach_penalty: float = 0.5, missing_maps: float = 0.2, map_terrains: list[str] | tuple[str, ...] = (),
+                 micro_batch: int = 8192, **kwargs):
         super().__init__(actor_critic, **kwargs)
         self.optimizer = optim.Adam([
             {"params": actor_critic.new_parameters(), "share": 1.0}, {"params": actor_critic.old_parameters(), "share": old_layer_rate}
@@ -38,6 +39,7 @@ class PerceptivePPO(HIMPPO):
         self.critic_only_iterations, self.old_layer_rate, self.start_rate = critic_only_iterations, old_layer_rate, start_rate
         self.prediction_coef, self.prediction_fade = prediction_coef, prediction_fade
         self.approach_penalty, self.missing_maps, self.micro_batch = approach_penalty, missing_maps, micro_batch
+        self.map_terrains = map_terrains
         self.iteration = 0
         self.metrics: dict[str, float] = {}
         self._first_rate, self._view = self.learning_rate, None
@@ -46,7 +48,12 @@ class PerceptivePPO(HIMPPO):
         """Called by the runner with the wrapped environment, before the storage is made."""
         e = self.actor_critic.encoder
         self.env = env.unwrapped
-        self.view = TerrainView(self.env, e.points, e.num_y, e.num_x, self.missing_maps)
+        can_miss = None
+        if self.map_terrains:
+            from himloco_lab.tasks.locomotion.mdp.curriculums import on_terrain
+
+            can_miss = ~on_terrain(self.env, self.map_terrains)
+        self.view = TerrainView(self.env, e.points, e.num_y, e.num_x, self.missing_maps, can_miss)
 
     def init_storage(self, num_envs, num_transitions_per_env, *shapes):
         super().init_storage(num_envs, num_transitions_per_env, *shapes)

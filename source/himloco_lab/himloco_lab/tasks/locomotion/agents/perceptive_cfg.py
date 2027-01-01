@@ -33,7 +33,9 @@ class PerceptivePPOCfg(HIMPPPOAlgorithmCfg):
     approach_penalty: float = 0.5
     """Per second, if all four feet are in the air and going to land on bad ground."""
     missing_maps: float = 0.2
-    """Share of the robots without a map."""
+    """Share of the robots without a map, on the terrain that can be walked blind."""
+    map_terrains: list[str] = ["gaps", "beams", "stones"]
+    """Sub-terrains where every robot has a map. A blind robot can only fall there."""
     micro_batch: int = 8192
     """Samples that go through the networks at once. A smaller number needs less GPU memory and gives the same result."""
 

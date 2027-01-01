@@ -158,6 +158,7 @@ holes (40 %) get settings that fit it. All other terrain keeps those of the blin
 | Pushes | up to 1.0 m/s | up to 0.3 m/s |
 | Default pose while standing | -3.5 per rad | -0.1 per rad |
 | Free hip angle | 0.05 rad | 0.25 rad |
+| Robots without a map | 20 %, as everywhere | none |
 
 The first gap around the start platform of the stones was up to 23 cm wide on levels 4 to 6, and is not wider than the
 other gaps now.
