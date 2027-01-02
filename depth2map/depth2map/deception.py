@@ -64,6 +64,7 @@ class DeceptiveCamera:
         env = torch.arange(n, device=device)
         phase = env % self.d.image_every
         delay = self.d.delay[0] + (env // self.d.image_every) % (self.d.delay[1] - self.d.delay[0] + 1)
+        self.delay = delay
         self.take = [(phase == p).nonzero().squeeze(1) for p in range(self.d.image_every)]
         self.arrive = [((phase + delay) % self.d.image_every == p).nonzero().squeeze(1) for p in range(self.d.image_every)]
         self.count = 0

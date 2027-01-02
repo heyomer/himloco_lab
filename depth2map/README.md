@@ -96,6 +96,25 @@ On clean ground the error fell from 3.0 / 3.5 to 2.0 / 2.2 cm and to 1.8 / 1.9 c
 terrain of this test are closer to the additional training than to that in Isaac Lab. At edges the U-Net changed nothing
 (6.2 cm).
 
+## Train m02 on terrain with holes (m03)
+
+The first m02 remembers what the camera saw in one vector. That was enough for stairs, but not for holes: eight rounds over
+100 minutes of walking on gaps, beams and stones did not bring the robots across. Now the memory is a grid on the ground
+(`grid_memory.py`). The robot moves over it with the motion that the blind estimator feels, so no odometry is needed, and a
+small network decides for every cell what to take from a new image. `--vector_memory` brings the old one back.
+
+The robots walk with a policy that gets the true map, as a blind one does not get across holes:
+
+```bash
+python scripts/train_fusion.py --map logs/<m01 run>/model.pt --resume logs/<m02 run>/model.pt \
+  --policy ../logs/himloco_rsl_rl/go2_perceptive/<run>/model_*.pt --minibatches 8 --run_name m03 --headless
+```
+
+- The blind estimator, the selector and m01 come from m02. Only the grid and the U-Net start anew. The old parts learn ten
+  times more slowly, because the grid depends on the motion that they feel.
+- `drift` is the error of this motion after half a second, added up. The evaluation prints it after one second.
+- `deep ground found` is the share of the points more than 15 cm below the feet that the map also shows that deep.
+
 ## Use the map while the robot walks
 
 `scripts/run_map.py` gets depth images and the measurements of the policy over DDS and sends the map to `go2_ctrl`, 50 times
@@ -115,8 +134,8 @@ How many of 12 robots crossed the terrain with the policy p03b `model_1500` at 0
 | fusion | 92 / 92 / 67 % | 75 / 58 / 0 % | 100 / 100 / 92 % |
 | fusion, position drifts by 3 % of the way | 75 / 75 / 58 % | 75 / 50 / 0 % | 92 / 58 / 33 % |
 
-m02 has never seen a hole and shows 0 to 4 % of them, although m01 finds 52 to 93 % in a single image. It has to be trained on
-terrain with holes before the policy can use it.
+m02 has never seen a hole and shows 0 to 4 % of them, although m01 finds 52 to 93 % in a single image. See above for the
+training on terrain with holes.
 
 ## Train the map encoder and the footholds before p01
 

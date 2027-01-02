@@ -101,7 +101,13 @@ def run(args):
             stamp, gravity, there, heading = min(past, key=lambda p: abs(p[0] - image.stamp))
             if abs(stamp - image.stamp) < 0.03:
                 depth = np.array(image.data, dtype=np.float32).reshape(camera.height, camera.width)
-                new = {"image": depth, "image_gravity": gravity, "image_position": there, "image_yaw": heading}
+                new = {
+                    "image": depth,
+                    "image_gravity": gravity,
+                    "image_position": there,
+                    "image_yaw": heading,
+                    "image_age": round((message.stamp - image.stamp) / 0.02),
+                }
         if args.method == "fusion" and (position is None or (new and new["image_position"] is None)):
             continue
         heights, deviation = robot.step(obs, position=position, yaw=yaw, **new)

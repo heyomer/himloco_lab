@@ -81,7 +81,7 @@ def test_fused_map_stays_in_the_world(checkpoint):
     obs, (image, gravity) = torch.zeros(45), flat_ground()
     start = torch.tensor([0.0, 0.0, BASE_HEIGHT])
     for _ in range(20):  # every image can only halve the variance
-        robot.step(obs, image, gravity, start, 0.0, start, 0.0)
+        robot.step(obs, image, gravity, position=start, yaw=0.0, image_position=start, image_yaw=0.0)
     points = robot.mapper.map.query_points
     # The robot turns round and climbs by 10 cm: what was ahead is behind now, and lower.
     height, deviation = robot.step(obs, position=start + torch.tensor([0.0, 0.0, 0.1]), yaw=torch.pi)

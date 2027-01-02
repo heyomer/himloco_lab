@@ -15,6 +15,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .config import GridCfg, QueryCfg
+from .grid_memory import GridMemory, body_motion
 from .model import CENTRE, SCALE
 from .robot import DEFAULT_JOINT_POS, feet_in_base, soles_from_gravity
 
@@ -53,8 +54,10 @@ def _mlp(a: int, b: int, c: int) -> nn.Sequential:
 
 class TerrainEstimator(nn.Module):
     def __init__(self, query: QueryCfg | None = None, grid: GridCfg | None = None, hidden: int = 256,
-                 selector_hidden: int = 128):
+                 selector_hidden: int = 128, grid_memory: bool = False):
+        """With ``grid_memory`` the camera estimator remembers a grid on the ground (``grid_memory.py``) and not a vector."""
         super().__init__()
+        self.grid_memory = grid_memory
         self.query = query or QueryCfg()
         self.hidden, self.selector_hidden, self.features = hidden, selector_hidden, 128
         self.register_buffer("points", query_points(self.query, "cpu"), persistent=False)
@@ -72,25 +75,31 @@ class TerrainEstimator(nn.Module):
             return nn.Sequential(nn.Conv2d(a, b, 3, stride=2, padding=1), nn.GroupNorm(4, b), nn.SiLU())
 
         grid = grid or GridCfg()
-        size = 32 * (grid.size_x // 8) * (grid.size_y // 8)
-        self.camera_in = nn.Sequential(
-            conv(3, 16), conv(16, 32), conv(32, 32), nn.Flatten(), nn.Linear(size, self.features), nn.ELU()
-        )
-        # Motion 9, whether an image has arrived, and the age of the last one.
-        self.camera_gru = nn.GRUCell(self.features + 11, hidden)
-        self.camera_map = _mlp(hidden, 256, 2 * p)
+        if grid_memory:
+            self.camera_grid = GridMemory(grid)
+        else:
+            size = 32 * (grid.size_x // 8) * (grid.size_y // 8)
+            self.camera_in = nn.Sequential(
+                conv(3, 16), conv(16, 32), conv(32, 32), nn.Flatten(), nn.Linear(size, self.features), nn.ELU()
+            )
+            # Motion 9, whether an image has arrived, and the age of the last one.
+            self.camera_gru = nn.GRUCell(self.features + 11, hidden)
+            self.camera_map = _mlp(hidden, 256, 2 * p)
 
         # Per foot: position 3, contact, speed, distance to both maps, and the deviation of the maps there.
         self.selector_in = nn.Sequential(nn.Linear(4 * 9 + 11, 128), nn.ELU())
         self.selector_gru = nn.GRUCell(128, selector_hidden)
         self.selector_all = nn.Linear(selector_hidden, p)
         self.selector_cell = _mlp(3, 16, 1)
-        for layer in (self.blind_map[-1], self.camera_map[-1], self.selector_all, self.selector_cell[-1]):
+        camera = () if grid_memory else (self.camera_map[-1],)
+        for layer in (self.blind_map[-1], *camera, self.selector_all, self.selector_cell[-1]):
             nn.init.normal_(layer.weight, std=1e-3)
             nn.init.zeros_(layer.bias)
 
     def start(self, num_envs: int, device) -> tuple[torch.Tensor, ...]:
-        return tuple(torch.zeros(num_envs, n, device=device) for n in (self.hidden, self.hidden, self.selector_hidden, 1))
+        vectors = tuple(torch.zeros(num_envs, n, device=device) for n in (self.hidden, self.selector_hidden, 1))
+        camera = self.camera_grid.start(num_envs, device) if self.grid_memory else (vectors[0].clone(),)
+        return vectors + camera
 
     def _read(self, grid: torch.Tensor, xy: torch.Tensor) -> torch.Tensor:
         """Values (N, 4) of maps (N, P) at points (N, 4, 2) of the heading frame."""
@@ -100,11 +109,12 @@ class TerrainEstimator(nn.Module):
         return F.grid_sample(image, where, align_corners=True, padding_mode="border").view(-1, 4)
 
     def forward(self, obs: torch.Tensor, started: torch.Tensor, images: torch.Tensor, step: torch.Tensor,
-                env: torch.Tensor, memory: tuple[torch.Tensor, ...]):
+                env: torch.Tensor, memory: tuple[torch.Tensor, ...], delay: torch.Tensor | None = None):
         """Sequences (T, B, ...). ``images`` (K, 3, X, Y) are the maps of m01, from ``prepare_images``, and arrive at
-        time ``step`` (K,) for robot ``env`` (K,). Returns the outputs and the memory after the last step."""
+        time ``step`` (K,) for robot ``env`` (K,), ``delay`` (K,) steps after they were taken. Only the grid memory needs the
+        delay. Returns the outputs and the memory after the last step."""
         t, b = obs.shape[:2]
-        blind_memory, camera_memory, selector_memory, age = memory
+        blind_memory, selector_memory, age, *camera_memory = memory
 
         h, blind_memory = _unroll(self.blind_gru, self.blind_in(obs), blind_memory, started)
         blind, blind_raw = self.blind_map(h).chunk(2, dim=-1)
@@ -116,6 +126,7 @@ class TerrainEstimator(nn.Module):
         features = torch.zeros(t, b, self.features, device=obs.device)
         if len(images):
             new[step, env] = 1.0
+        if len(images) and not self.grid_memory:
             features = features.index_put((step, env), self.camera_in(images).to(features.dtype))
         ages = []
         for fresh, start in zip(new.unbind(0), started):
@@ -124,10 +135,20 @@ class TerrainEstimator(nn.Module):
         ages = torch.stack(ages)
         motion = torch.cat((state[..., :3].detach(), obs[..., 3:9]), dim=-1)
         signal = torch.cat((motion, new, ages), dim=-1)
-        h, camera_memory = _unroll(self.camera_gru, torch.cat((features, signal), -1), camera_memory, started)
-        camera, camera_raw = self.camera_map(h).chunk(2, dim=-1)
-        camera = camera * SCALE + CENTRE
-        camera_log_variance = _log_variance(camera_raw)
+        if self.grid_memory:
+            moves = body_motion(motion[..., :3] / 2.0, obs[..., 3:6] / 0.25, obs[..., 6:9])
+            if delay is None:
+                raise ValueError("The grid memory has to know how old every image is.")
+            camera, camera_log_variance, camera_memory = self.camera_grid(
+                images, step, env, delay, moves, motion, started, camera_memory, self.points
+            )
+            camera = camera.clamp(-1.0, 0.6)
+        else:
+            h, last = _unroll(self.camera_gru, torch.cat((features, signal), -1), camera_memory[0], started)
+            camera_memory = (last,)
+            camera, camera_raw = self.camera_map(h).chunk(2, dim=-1)
+            camera = camera * SCALE + CENTRE
+            camera_log_variance = _log_variance(camera_raw)
 
         # From here on nothing flows back: the selector may not bend the two estimators to its needs.
         maps = [m.detach() for m in (camera, camera_log_variance, blind, blind_log_variance)]
@@ -164,7 +185,7 @@ class TerrainEstimator(nn.Module):
             "camera": camera, "camera_log_variance": camera_log_variance,
             "blind": blind, "blind_log_variance": blind_log_variance,
         }  # fmt: skip
-        return out, (blind_memory, camera_memory, selector_memory, age)
+        return out, (blind_memory, selector_memory, age, *camera_memory)
 
 
 class MapSharpener(nn.Module):
@@ -232,7 +253,15 @@ def _map_loss(height, log_variance, truth, beta: float = 0.5):
     return (variance.detach() ** beta * loss).mean() * 10.0
 
 
-def estimator_loss(out: dict, ground, seen, state, weight: torch.Tensor | None = None):
+def drift(estimate: torch.Tensor, velocity: torch.Tensor, started: torch.Tensor, steps: int = 25, dt: float = 0.02):
+    """How far the robot is from where the estimated velocity (T, B, 3) says after ``steps`` steps [m], (N, B, 3), and which
+    of these windows are without a restart."""
+    n = len(estimate) // steps
+    way = ((estimate - velocity) * dt)[: n * steps].unflatten(0, (n, steps)).sum(1)
+    return way, ~started[: n * steps].unflatten(0, (n, steps)).any(1)
+
+
+def estimator_loss(out: dict, ground, seen, state, weight: torch.Tensor | None = None, started: torch.Tensor | None = None):
     """``ground`` and ``seen`` (T, B, P): heights of the real ground and of the surface that the camera sees.
     ``weight`` (T, B) says how much a step counts for the selector."""
     s = out["state"]
@@ -243,6 +272,13 @@ def estimator_loss(out: dict, ground, seen, state, weight: torch.Tensor | None =
         + F.mse_loss(s[..., 11:], state[..., 11:])
         + F.binary_cross_entropy_with_logits(s[..., 7:11], state[..., 7:11]),
     }
+
+    if started is not None:
+        # The grid memory lives from the position, in which a small constant error of the velocity adds up. Falls do not
+        # count more than 10 cm.
+        way, whole = drift(s[..., :3] / 2.0, state[..., :3] / 2.0, started)
+        size = F.huber_loss(way / 0.1, torch.zeros_like(way), reduction="none", delta=0.5).mean(-1)
+        losses["drift"] = 2.0 * (size * whole).sum() / whole.sum().clamp_min(1)
 
     def log_likelihood(name):
         log_variance = torch.log(out[name + "_log_variance"].detach().exp() + MIN_DEVIATION**2)

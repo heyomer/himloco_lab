@@ -1,4 +1,4 @@
-"""The robots of the h01 task as a source of walks. Import it only after the Isaac Sim app has started."""
+"""The robots of the training of the policies as a source of walks. Import it only after the Isaac Sim app has started."""
 
 from pathlib import Path
 
@@ -9,7 +9,8 @@ from .robot import roll_pitch_yaw
 
 
 class IsaacRobots:
-    """The robots of the h01 task, driven by the blind policy."""
+    """Robots that walk with a finished policy: with a blind one, or with one that gets the true map, as on terrain with
+    holes. The networks of the map never see that map."""
 
     def __init__(self, task: str, policy, num_envs: int, device: str, seed: int):
         import gymnasium as gym
@@ -28,7 +29,8 @@ class IsaacRobots:
         agent_cfg.device = device
         runner = HIMOnPolicyRunner(self.env, agent_cfg.to_dict(), log_dir=None, device=device)
         runner.load(str(Path(policy).resolve()))
-        self.policy = runner.get_inference_policy(device=device)
+        self.policy, self.view = runner.get_inference_policy(device=device), getattr(runner.alg, "view", None)
+        self.net = runner.alg.actor_critic.eval()
         self.num_envs, self.device = self.env.num_envs, device
         self.robot = self.env.unwrapped.scene["robot"]
         # The mesh that the foot sensor has read from the stage.
@@ -45,7 +47,11 @@ class IsaacRobots:
 
     @torch.no_grad()
     def step(self):
-        obs, critic, _, dones, *_ = self.env.step(self.policy(self.obs))
+        if self.view is None:
+            action = self.policy(self.obs)
+        else:
+            action = self.net.act_inference(self.obs, self.view.observe(self.obs[:, :45]))
+        obs, critic, _, dones, *_ = self.env.step(action)
         self.obs = obs
         started, self.fresh = self.fresh | dones.bool(), torch.zeros_like(self.fresh)
         pose = self.robot.data.root_link_pose_w

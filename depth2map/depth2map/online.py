@@ -12,7 +12,9 @@ import torch
 
 from .config import Config
 from .estimators import MapSharpener, TerrainEstimator, prepare_images
+
 from .geometry import depth_to_points, pixel_rays, points_to_grid
+from .grid_memory import RECENT
 from .mapper import Mapper
 from .model import MapNet
 
@@ -43,7 +45,8 @@ def tilt_from_gravity(gravity: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor
 class LearnedMap(_OneRobot):
     def __init__(self, path, device: str = "cpu", pitch: float | None = None):
         super().__init__(path, device, pitch)
-        self.net = TerrainEstimator(self.cfg.query, self.cfg.grid).to(device).eval()
+        grid_memory = self.checkpoint.get("grid_memory", False)
+        self.net = TerrainEstimator(self.cfg.query, self.cfg.grid, grid_memory=grid_memory).to(device).eval()
         self.net.load_state_dict(self.checkpoint["model"])
         self.sharpener = None
         if "sharpener" in self.checkpoint:
@@ -55,9 +58,11 @@ class LearnedMap(_OneRobot):
         self.memory, self.started = self.net.start(1, self.device), True
 
     @torch.no_grad()
-    def step(self, obs, image=None, image_gravity=None, position=None, yaw=None, image_position=None, image_yaw=None):
+    def step(
+        self, obs, image=None, image_gravity=None, image_age=2, position=None, yaw=None, image_position=None, image_yaw=None
+    ):
         """``obs`` (45,) of this policy step and, if one has arrived since the last step, the depth image (60, 106) with the
-        direction of gravity (3,) when it was taken. Returns height and deviation (693,) of the map in m. The poses are
+        direction of gravity (3,) when it was taken and its age in policy steps. Returns height and deviation (693,) of the map in m. The poses are
         only for ``FusedMap``."""
         images = torch.zeros(0, 3, self.cfg.grid.size_x, self.cfg.grid.size_y, device=self.device)
         if image is not None:
@@ -65,8 +70,9 @@ class LearnedMap(_OneRobot):
             points = depth_to_points(self._tensor(image), self.rays, *tilt, self.cfg.camera)
             images = prepare_images(self.map_net, points_to_grid(*points, self.cfg.grid))
         zero = torch.zeros(len(images), dtype=torch.long, device=self.device)
+        age = zero + min(max(int(image_age), 0), RECENT - 1)
         started = torch.full((1, 1), self.started, device=self.device)
-        out, self.memory = self.net(self._tensor(obs)[None], started, images, zero, zero, self.memory)
+        out, self.memory = self.net(self._tensor(obs)[None], started, images, zero, zero, self.memory, age)
         self.started = False
         out = {k: v[0] for k, v in out.items()}
         height, variance = out["height"], out["variance"]
@@ -87,7 +93,9 @@ class FusedMap(_OneRobot):
         self.mapper = Mapper(self.map_net, self.cfg, 1, self.device)
 
     @torch.no_grad()
-    def step(self, obs, image=None, image_gravity=None, position=None, yaw=None, image_position=None, image_yaw=None):
+    def step(
+        self, obs, image=None, image_gravity=None, image_age=2, position=None, yaw=None, image_position=None, image_yaw=None
+    ):
         """As ``LearnedMap.step``, with the pose of the base now and when the image was taken."""
         if image is not None:
             tilt = tilt_from_gravity(self._tensor(image_gravity))

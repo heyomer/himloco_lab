@@ -1,7 +1,9 @@
-"""Record walks of a blind HIMLoco policy in MuJoCo, to train and test m02 without Isaac Lab.
+"""Record walks of a HIMLoco policy in MuJoCo, to train and test m02 without Isaac Lab.
 
     python scripts/record_walks.py <run>/exported/policy.pt --scene <unitree_mujoco>/unitree_robots/go2/scene_himloco.xml
+    python scripts/record_walks.py <run>/exported/policy_map.pt --scene <unitree_mujoco>/unitree_robots/go2/scene_perceptive.xml
 
+A policy with a map (policy_map.pt) gets the true ground and mostly walks ahead, as in its training on terrain with holes.
 Writes the observations of the policy without noise, the poses, the state of the feet and the mesh of the ground.
 """
 
@@ -14,6 +16,8 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from depth2map.config import QueryCfg  # noqa: E402
+from depth2map.estimators import query_points  # noqa: E402
 from depth2map.raycast import Mesh  # noqa: E402
 from depth2map.robot import DEFAULT_JOINT_POS, FOOT_RADIUS  # noqa: E402
 
@@ -58,8 +62,10 @@ def ground_mesh(model) -> tuple[np.ndarray, np.ndarray]:
             y, x = np.meshgrid(np.linspace(-sy, sy, rows), np.linspace(-sx, sx, cols), indexing="ij")
             k = np.arange(rows * cols).reshape(rows, cols)
             a, b, c, d = (v.ravel() for v in (k[:-1, :-1], k[:-1, 1:], k[1:, :-1], k[1:, 1:]))
-            add(np.stack((x, y, z), -1).reshape(-1, 3) @ matrix.T + position,
-                np.concatenate((np.stack((a, b, d), 1), np.stack((a, d, c), 1))))
+            add(
+                np.stack((x, y, z), -1).reshape(-1, 3) @ matrix.T + position,
+                np.concatenate((np.stack((a, b, d), 1), np.stack((a, d, c), 1))),
+            )
         else:
             raise ValueError(f"The ground has a geom of type {kind}, which is not supported.")
     return np.concatenate(vertices).astype(np.float32), np.concatenate(faces).astype(np.int32)
@@ -74,6 +80,17 @@ def random_command(rng):
     if kind < 0.75:
         return np.array([0.0, 0.0, rng.uniform(-1.0, 1.0)])
     return np.array([rng.uniform(-0.5, 0.8), rng.uniform(-0.4, 0.4), rng.uniform(-0.8, 0.8)])
+
+
+def careful_command(rng):
+    kind = rng.random()
+    if kind < 0.05:
+        return np.zeros(3)
+    if kind < 0.85:
+        return np.array([rng.uniform(0.3, 0.9), 0.0, rng.uniform(-0.2, 0.2)])
+    if kind < 0.9:
+        return np.array([0.0, 0.0, rng.uniform(-0.8, 0.8)])
+    return np.array([rng.uniform(-0.3, 0.6), rng.uniform(-0.3, 0.3), rng.uniform(-0.5, 0.5)])
 
 
 def main():
@@ -101,6 +118,15 @@ def main():
     default = np.array(DEFAULT_JOINT_POS)
     vertices, faces = ground_mesh(model)
     mesh = Mesh(vertices, faces, "cpu")
+    with_map = args.policy.stem == "policy_map"
+    points = query_points(QueryCfg(), "cpu").numpy()
+    near = np.array([[x, y] for x in (-0.25, 0.0, 0.25) for y in (-0.15, 0.0, 0.15)])
+
+    def ground_at(xy):
+        """Heights of world points (N, 2). Next to the world there is a deep hole."""
+        z = mesh.height(torch.tensor(xy, dtype=torch.float32)).numpy()
+        return np.where(z > 15.0, -5.0, z)
+
     steps = round(args.seconds / 0.02)
     out = {k: np.zeros((args.walks, steps, n), np.float32) for k, n in (("obs", 45), ("pose", 7), ("state", 15))}
     started = np.zeros((args.walks, steps), bool)
@@ -117,12 +143,12 @@ def main():
                 data.qpos[3:7] = np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)
                 data.qpos[q_index] = default
                 xy = data.qpos[:2] + rng.uniform(-0.2, 0.2, (16, 2))
-                data.qpos[2] = mesh.height(torch.tensor(xy, dtype=torch.float32)).max().item() + 0.37
+                data.qpos[2] = ground_at(xy).max() + 0.37
                 mujoco.mj_forward(model, data)
                 history, action = np.zeros((6, 45), np.float32), np.zeros(12)
-                command_left, age, old_soles = 0, 0, None
+                command_left, age, old_soles, place = 0, 0, None, data.qpos[:2].copy()
             if command_left == 0:
-                command, command_left = random_command(rng), rng.integers(200, 400)
+                command, command_left = (careful_command if with_map else random_command)(rng), rng.integers(200, 400)
             command_left -= 1
             rotation = data.xmat[base].reshape(3, 3)
             q, dq = data.qpos[q_index], data.qvel[v_index]
@@ -130,7 +156,7 @@ def main():
                 (command, data.qvel[3:6] * 0.25, rotation.T @ (0.0, 0.0, -1.0), q - default, dq * 0.05, action)
             ).astype(np.float32)
             soles = data.geom_xpos[feet] - (0.0, 0.0, FOOT_RADIUS)
-            ground = mesh.height(torch.tensor(soles[:, :2], dtype=torch.float32)).numpy()
+            ground = ground_at(soles[:, :2])
             force = np.zeros(4)
             touched = False
             for c in range(data.ncon):
@@ -153,14 +179,30 @@ def main():
             fresh = False
             age += 1
             history = np.concatenate((obs[None], history[:-1]))
+            inputs = [torch.from_numpy(history.reshape(1, -1).copy())]
+            if with_map:
+                yaw = np.arctan2(rotation[1, 0], rotation[0, 0])
+                turn = np.array([[np.cos(yaw), np.sin(yaw)], [-np.sin(yaw), np.cos(yaw)]])
+                heights = np.clip(ground_at(points @ turn + data.qpos[:2]) - data.qpos[2], -1.0, 0.6)
+                inputs += [
+                    torch.tensor(heights, dtype=torch.float32)[None],
+                    torch.ones(1, 1),
+                    torch.full((1, len(points)), 0.012),
+                ]
             with torch.no_grad():
-                action = policy(torch.from_numpy(history.reshape(1, -1).copy()))[0].double().numpy()
+                action = policy(*inputs)
+            action = (action[0] if with_map else action)[0].double().numpy()
             for _ in range(substeps):
                 target = default + SCALE * action
                 torque = STIFFNESS * (target - data.qpos[q_index]) - DAMPING * data.qvel[v_index]
                 data.ctrl[motors] = np.clip(torque, -TORQUE, TORQUE)
                 mujoco.mj_step(model, data)
             lost = age > 25 and touched
+            if with_map and age % 50 == 0:
+                # With a leg in a hole the robot sits low or does not get on.
+                low = data.qpos[2] - ground_at(data.qpos[:2] + near).max() < 0.18
+                lost |= low or (abs(command[0]) > 0.25 and command_left < 300 and np.linalg.norm(data.qpos[:2] - place) < 0.05)
+                place = data.qpos[:2].copy()
             falls += lost
             if lost or age >= 1000 or not np.isfinite(data.qpos).all():
                 fresh = True
