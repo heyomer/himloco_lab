@@ -113,6 +113,21 @@ class foot_in_hole(ManagerTermBase):
         return low & self._columns
 
 
+class below_ground(ManagerTermBase):
+    """The base is more than ``depth`` [m] below the surface of the terrain: the robot has gone through the ground and falls
+    without end. It touches nothing, so no other term sees it, and its speed would ruin the critic and the estimator."""
+
+    def __init__(self, cfg, env: ManagerBasedRLEnv):
+        super().__init__(cfg, env)
+        self._mesh = Mesh.wrap(env.scene.sensors[cfg.params["sensor_name"]]._ground, str(env.device))
+
+    def __call__(self, env: ManagerBasedRLEnv, sensor_name: str, depth: float, top: float = 20.0) -> torch.Tensor:
+        base = env.scene["robot"].data.root_pos_w
+        ground = self._mesh.height(base[:, :2], top)
+        # A ray that hits nothing reports a height above ``top``.
+        return (ground <= top) & (base[:, 2] < ground - depth)
+
+
 def joint_position_penalty(
     env: ManagerBasedRLEnv,
     terrain_names: list[str],

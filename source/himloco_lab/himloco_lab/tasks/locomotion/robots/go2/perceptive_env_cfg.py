@@ -86,6 +86,10 @@ class PerceptiveTerminationsCfg(TerminationsCfg):
     foot_in_hole = DoneTerm(
         func=footholds.foot_in_hole, params={"terrain_names": HOLES, "asset_cfg": _feet(), "depth": 0.2}
     )
+    # An error of the simulation, not of the robot: a time out costs nothing and keeps its terrain level.
+    below_ground = DoneTerm(
+        func=footholds.below_ground, params={"sensor_name": "contact_forces", "depth": 0.3}, time_out=True
+    )
 
 
 @configclass
