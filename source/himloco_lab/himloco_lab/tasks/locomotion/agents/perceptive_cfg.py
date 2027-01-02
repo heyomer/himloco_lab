@@ -36,6 +36,8 @@ class PerceptivePPOCfg(HIMPPPOAlgorithmCfg):
     """Share of the robots without a map, on the terrain that can be walked blind."""
     map_terrains: list[str] = ["gaps", "beams", "stones"]
     """Sub-terrains where every robot has a map. A blind robot can only fall there."""
+    camera_map: str | None = None
+    """model.pt of m03, set with --camera_map, for j01. Without it every map comes from the true ground."""
     micro_batch: int = 8192
     """Samples that go through the networks at once. A smaller number needs less GPU memory and gives the same result."""
 

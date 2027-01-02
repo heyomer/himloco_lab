@@ -166,6 +166,21 @@ other terrain, and about 40 % of the robots (25 % in p01) were reset as soon as 
 policies still learned to use the map: in MuJoCo p01 and later cross gaps and beams of every level. Runs from p04 on have the
 sorted terrain, and the code refuses to start without it.
 
+**j01** starts from p04 and walks with the map that m03 makes from a simulated depth camera, as on the real robot:
+
+```bash
+python scripts/himloco_rsl_rl/train.py --task Unitree-Go2-Perceptive --headless --run_name j01 \
+  --start_from logs/himloco_rsl_rl/go2_perceptive/<p04 run>/model_*.pt --camera_map depth2map/logs/<m03 run>/model.pt \
+  --max_iterations 3000
+```
+
+- Every episode gets either the map of the camera or the true one. The chance of the true map is tanh(standard deviation /
+  mean) of the rewards of the last 4096 episodes, as in START (`Map/true_share`). It starts with true maps only.
+- One robot in five still gets no map, but never on gaps, beams and stones. There the camera also never fails and sees no
+  grass or water, as a robot that cannot see a hole can only fall. Elsewhere it has all the errors of m02.
+- m03 does not learn here. START trains both together.
+- `Map/falls_holes_camera` and `Map/falls_holes_true` are the falls per episode on terrain with holes, with either map.
+
 **Why do robots fall?** This walks a policy in the training environment for a few minutes, without training, and prints the
 falls on gaps, beams and stones by command, level, place, friction and so on. Action noise, pushes, the external force and the
 errors of the map are each off for one half of the robots. It saves `falls.txt` and `falls.json` next to the model.

@@ -5,9 +5,13 @@
 - At first only the critic and these predictions learn. Then the layers of the blind policy get a lower learning rate.
 - Half of every mini-batch is mirrored, instead of adding the mirror image of all of it.
 - A foot in the air that is going to land on bad ground costs a little.
+- For j01 most episodes get the map of m03 from a simulated camera. The others keep the true map, with the chance
+  tanh(standard deviation / mean) of the episode rewards, as in START: the less even the rewards, the more true maps.
 """
 
 from __future__ import annotations
+
+import math
 
 import torch
 import torch.nn as nn
@@ -25,13 +29,15 @@ FEET = [1, 0, 3, 2]
 CONTACTS = slice(52, 56)
 """Contacts of the feet in the critic observations: 45 policy terms, velocity 3, foot height 4."""
 MAPS = ("truth", "height", "sure")
+EPISODES, ENOUGH = 4096, 500
+"""Episodes whose rewards set the share of true maps, and how many it takes until that begins."""
 
 
 class PerceptivePPO(HIMPPO):
     def __init__(self, actor_critic, critic_only_iterations: int = 150, old_layer_rate: float = 0.3, start_rate: float = 2e-4,
                  prediction_coef: tuple[float, float] = (1.0, 0.1), prediction_fade: int = 3000,
                  approach_penalty: float = 0.5, missing_maps: float = 0.2, map_terrains: list[str] | tuple[str, ...] = (),
-                 micro_batch: int = 8192, **kwargs):
+                 micro_batch: int = 8192, camera_map: str | None = None, **kwargs):
         super().__init__(actor_critic, **kwargs)
         self.optimizer = optim.Adam([
             {"params": actor_critic.new_parameters(), "share": 1.0}, {"params": actor_critic.old_parameters(), "share": old_layer_rate}
@@ -39,7 +45,7 @@ class PerceptivePPO(HIMPPO):
         self.critic_only_iterations, self.old_layer_rate, self.start_rate = critic_only_iterations, old_layer_rate, start_rate
         self.prediction_coef, self.prediction_fade = prediction_coef, prediction_fade
         self.approach_penalty, self.missing_maps, self.micro_batch = approach_penalty, missing_maps, micro_batch
-        self.map_terrains = map_terrains
+        self.map_terrains, self.camera_map = map_terrains, camera_map
         self.iteration = 0
         self.metrics: dict[str, float] = {}
         self._first_rate, self._view = self.learning_rate, None
@@ -47,13 +53,18 @@ class PerceptivePPO(HIMPPO):
     def attach(self, env):
         """Called by the runner with the wrapped environment, before the storage is made."""
         e = self.actor_critic.encoder
-        self.env = env.unwrapped
+        self.wrapped, self.env = env, env.unwrapped
         can_miss = None
         if self.map_terrains:
             from himloco_lab.tasks.locomotion.mdp.curriculums import on_terrain
 
             can_miss = ~on_terrain(self.env, self.map_terrains)
-        self.view = TerrainView(self.env, e.points, e.num_y, e.num_x, self.missing_maps, can_miss)
+        self.view = TerrainView(self.env, e.points, e.num_y, e.num_x, self.missing_maps, can_miss, self.camera_map)
+        self._episode_return = torch.zeros(self.env.num_envs, device=self.device)
+        self._returns, self._finished = torch.zeros(EPISODES, device=self.device), 0
+        # Episodes and falls, by terrain with holes and by map: true, camera, none. Then the error of the camera map.
+        self._falls = torch.zeros(2, 3, 2, device=self.device)
+        self._camera_error = torch.zeros(2, 2, device=self.device)
 
     def init_storage(self, num_envs, num_transitions_per_env, *shapes):
         super().init_storage(num_envs, num_transitions_per_env, *shapes)
@@ -90,16 +101,55 @@ class PerceptivePPO(HIMPPO):
         bad = air & ~steppable_ground(self.view.mesh.height, at)
         self._approach += bad.sum()
         self._airborne += air.sum()
+        self._count_episodes(rewards, dones, infos)
         rewards = rewards - self.approach_penalty * self.env.step_dt * bad.float().mean(dim=1)
         super().process_env_step(rewards, dones, infos, next_critic_obs)
+
+    def _count_episodes(self, rewards, dones, infos):
+        now, done = self._now, dones.bool()
+        self._episode_return += rewards
+        ended = self._episode_return[done]
+        if len(ended):
+            place = (self._finished + torch.arange(len(ended), device=self.device)) % EPISODES
+            self._returns[place] = ended
+            self._finished += len(ended)
+            self._episode_return[done] = 0.0
+        holes = (~self.view.can_miss).long()
+        fallen = done & ~infos["time_outs"].bool() if "time_outs" in infos else done
+        kind = torch.where(now["off"], 2, now["by_camera"].long())
+        for k, which in enumerate((done, fallen)):
+            self._falls[..., k].index_put_((holes, kind), which.float(), accumulate=True)
+        if "camera_error" in now:
+            self._camera_error[0].index_add_(0, holes, now["camera_error"])
+            self._camera_error[1].index_add_(0, holes, torch.ones_like(now["camera_error"]))
+
+    def _map_metrics(self) -> dict[str, float]:
+        """Set the share of the true maps for the next episodes, and say how the robots do with every map."""
+        metrics = {}
+        if self.camera_map is not None:
+            if self._finished >= ENOUGH:
+                returns = self._returns[: self._finished]
+                mean, spread = returns.mean().item(), returns.std().item()
+                self.view.true_share = math.tanh(spread / mean) if mean > 0.0 else 1.0
+            metrics["Map/true_share"] = self.view.true_share
+            for name, (error, count) in zip(("other", "holes"), self._camera_error.T.tolist()):
+                if count:
+                    metrics[f"Map/camera_error_{name}_cm"] = 100.0 * error / count
+        for where, rows in zip(("other", "holes"), self._falls.tolist()):
+            for name, (episodes, falls) in zip(("true", "camera", "none"), rows):
+                if episodes:
+                    metrics[f"Map/falls_{where}_{name}"] = falls / episodes
+        self._falls.zero_()
+        self._camera_error.zero_()
+        return metrics
 
     @property
     def view_off(self) -> torch.Tensor:
         return (self._now["sure"].amax(dim=1, keepdim=True) < 0.01).expand(-1, 4)
 
     def compute_returns(self, last_critic_obs):
-        obs = last_critic_obs  # the first 45 values are the measurements, without the offsets of the sensors
-        self._view = self.view.observe(obs[:, :45])
+        # What the policy is going to get in the next step. The camera map may only see every step once.
+        self._view = self.view.observe(self.wrapped.get_observations()[:, :45])
         # The landing points of the last policy step are close enough for the value of the state after it.
         landing = self._now["landing"]
         values = self.actor_critic.evaluate(last_critic_obs, self._view, (landing[..., :2], landing[..., 2], landing[..., 3]))
@@ -238,7 +288,7 @@ class PerceptivePPO(HIMPPO):
             "Footholds/unsafe_predictions": float(self._approach / self._airborne.clamp_min(1)),
             "Policy/kl": mean["kl"],
             "Policy/critic_only": float(critic_only),
-        }
+        } | self._map_metrics()
         self._approach.zero_()
         self._airborne.zero_()
         return mean["value"], mean["surrogate"], {k: float(v) / updates for k, v in estimator_sums.items()}

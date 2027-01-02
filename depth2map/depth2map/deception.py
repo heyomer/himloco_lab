@@ -43,9 +43,12 @@ class DeceptionCfg:
 class DeceptiveCamera:
     """Call ``step`` once per policy step. It returns the robots that receive an image and their local grids."""
 
-    def __init__(self, cfg: Config, mesh: Mesh, num_envs: int, device: str, deception: DeceptionCfg | None = None):
+    def __init__(self, cfg: Config, mesh: Mesh, num_envs: int, device: str, deception: DeceptionCfg | None = None,
+                 clear: torch.Tensor | None = None):  # fmt: skip
+        """Robots that are True in ``clear`` (B,) never get grass, water, a failure or a camera that was moved."""
         self.cfg, self.mesh, self.n, self.device = cfg, mesh, num_envs, device
         self.d = deception or DeceptionCfg()
+        self.clear = torch.zeros(num_envs, dtype=torch.bool, device=device) if clear is None else clear
         self.rays = pixel_rays(cfg.camera, device)
         n = num_envs
         self.kind = torch.zeros(n, dtype=torch.long, device=device)
@@ -79,6 +82,7 @@ class DeceptiveCamera:
             return
         draw = self._u(n, 0.0, 1.0)
         kind = torch.where(draw < d.grass, GRASS, torch.where(draw < d.grass + d.water, WATER, CLEAN))
+        kind = torch.where(self.clear[ids], CLEAN, kind)
         self.kind[ids] = kind
         amount = torch.where(kind == GRASS, self._u(n, *d.grass_height), self._u(n, *d.water_depth))
         self.amount[ids] = torch.where(kind == CLEAN, 0.0, amount)
@@ -87,7 +91,7 @@ class DeceptiveCamera:
         # Wave length of 2 to 5 m in a random direction, and a random phase.
         angle, k = self._u(n, 0.0, 6.2832, 3), 6.2832 / self._u(n, 2.0, 5.0, 3)
         self.waves[ids] = torch.stack((k * angle.cos(), k * angle.sin(), self._u(n, 0.0, 6.2832, 3)), dim=-1)
-        bad = (self._u(n, 0.0, 1.0) < d.bad_mount).unsqueeze(1)
+        bad = ((self._u(n, 0.0, 1.0) < d.bad_mount) & ~self.clear[ids]).unsqueeze(1)
         self.shift[ids] = self._u(n, -1.0, 1.0, 3) * torch.where(bad, d.bad_mount_shift, noise.mount_shift)
         self.tilt[ids] = self._u(n, -1.0, 1.0, 3) * torch.where(bad, d.bad_mount_tilt, noise.mount_tilt)
         self.pitch[ids] = self.cfg.camera.pitch + self._u(n, -1.0, 1.0) * noise.pitch_range
@@ -161,7 +165,7 @@ class DeceptiveCamera:
         # Failures begin and end at any time.
         self.fail_left -= dt
         self.state[self.fail_left <= 0.0] = WORKING
-        fails = (self.state == WORKING) & (self._u(self.n, 0.0, 1.0) < d.fail_rate * dt)
+        fails = (self.state == WORKING) & (self._u(self.n, 0.0, 1.0) < d.fail_rate * dt) & ~self.clear
         self.state = torch.where(fails, torch.randint(1, 5, (self.n,), device=self.device), self.state)
         self.fail_left = torch.where(fails, self._u(self.n, *d.fail_time), self.fail_left)
 

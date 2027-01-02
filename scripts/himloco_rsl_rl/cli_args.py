@@ -35,6 +35,7 @@ def add_himloco_rsl_rl_args(parser: argparse.ArgumentParser):
     arg_group.add_argument("--blind", type=str, default=None, help="model_*.pt of the blind policy, for p01.")
     arg_group.add_argument("--map_encoder", type=str, default=None, help="model.pt of the pre-trained map encoder, for p01.")
     arg_group.add_argument("--start_from", type=str, default=None, help="model_*.pt of an earlier perceptive policy, for a new run.")
+    arg_group.add_argument("--camera_map", type=str, default=None, help="model.pt of m03, whose map the policy gets in j01.")
     # -- logger arguments
     arg_group.add_argument(
         "--logger", type=str, default=None, choices={"wandb", "tensorboard", "neptune"}, help="Logger module to use."
@@ -92,6 +93,12 @@ def update_himloco_rsl_rl_cfg(agent_cfg, args_cli: argparse.Namespace):
             if not os.path.isfile(path):
                 raise FileNotFoundError(path)
             setattr(agent_cfg.policy, setting, os.path.abspath(path))
+    if getattr(args_cli, "camera_map", None) is not None:
+        if not hasattr(agent_cfg.algorithm, "camera_map"):
+            raise ValueError("--camera_map is only for the perceptive task.")
+        if not os.path.isfile(args_cli.camera_map):
+            raise FileNotFoundError(args_cli.camera_map)
+        agent_cfg.algorithm.camera_map = os.path.abspath(args_cli.camera_map)
     if hasattr(args_cli, "run_name") and args_cli.run_name is not None:
         agent_cfg.run_name = args_cli.run_name
     if hasattr(args_cli, "experiment_name") and args_cli.experiment_name is not None:

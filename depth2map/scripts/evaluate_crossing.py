@@ -31,9 +31,10 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).res
 from export_policy import PolicyWithMap  # noqa: E402
 from record_walks import DAMPING, JOINTS, LEGS, SCALE, STIFFNESS, TORQUE, ground_mesh  # noqa: E402
 
+from depth2map.camera_map import CameraMap  # noqa: E402
 from depth2map.config import Config, QueryCfg  # noqa: E402
 from depth2map.deception import DeceptionCfg, DeceptiveCamera  # noqa: E402
-from depth2map.estimators import MapSharpener, TerrainEstimator, prepare_images, query_points  # noqa: E402
+from depth2map.estimators import query_points  # noqa: E402
 from depth2map.fusion import HeightMap  # noqa: E402
 from depth2map.fusion_training import DEEP  # noqa: E402
 from depth2map.model import MapNet  # noqa: E402
@@ -71,31 +72,13 @@ class _CameraMap:
         return out
 
 
-class LearnedMap(_CameraMap):
-    def __init__(self, *args):
-        super().__init__(*args)
-        grid_memory = self.checkpoint.get("grid_memory", False)
-        self.net = TerrainEstimator(self.cfg.query, self.cfg.grid, grid_memory=grid_memory).to(self.device).eval()
-        self.net.load_state_dict(self.checkpoint["model"])
-        self.sharpener = None
-        if "sharpener" in self.checkpoint:
-            self.sharpener = MapSharpener(self.cfg.query).to(self.device).eval()
-            self.sharpener.load_state_dict(self.checkpoint["sharpener"])
-        self.memory = self.net.start(self.n, self.device)
+class LearnedMap:
+    def __init__(self, path, mesh: Mesh, n: int, device: str, drift: float):
+        self.map, self.started = CameraMap(path, mesh, n, device, CLEAR), torch.ones(n, dtype=torch.bool, device=device)
 
     def step(self, pose, obs, truth):
-        started = self.started[None]
-        ids, grids = self.images(pose)
-        images = prepare_images(self.map_net, grids)
-        out, self.memory = self.net(
-            obs[None], started, images, torch.zeros_like(ids), ids, self.memory, self.camera.delay[ids]
-        )
-        out = {k: v[0] for k, v in out.items()}
-        height, variance = out["height"], out["variance"]
-        if self.sharpener:
-            height, log_variance = self.sharpener(out)
-            variance = log_variance.exp()
-        return height.clamp(self.cfg.grid.empty, self.cfg.grid.max_height), variance.sqrt()
+        started, self.started = self.started, torch.zeros_like(self.started)
+        return self.map.step(pose["position"], pose["roll"], pose["pitch"], pose["yaw"], obs, started)
 
 
 class FusedMap(_CameraMap):

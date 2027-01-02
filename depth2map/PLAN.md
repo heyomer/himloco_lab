@@ -5,13 +5,13 @@
 | m01 | network that completes one image to a map | true maps of random terrain | trained |
 | m02 | camera estimator, blind estimator, selector | true ground below a walking blind policy | trained, `scripts/train_fusion.py` |
 | m02b | the same with more first steps into grass, and a small U-Net as in START | continues m02 | replaced by m03 |
-| m03 | m02 with a grid on the ground as memory of the camera, on terrain with holes | robots with a map policy, `scripts/train_fusion.py` | ready to train |
+| m03 | m02 with a grid on the ground as memory of the camera, on terrain with holes | robots with a map policy, `scripts/train_fusion.py` | trained |
 | pre-training | map encoder, next footholds, steppable ground | walks of the blind policy, no reward | trained, `scripts/pretrain_map_encoder.py` |
 | p01 | policy with the true map | PPO, from the blind policy v2 `model_10999` | trained, task `Unitree-Go2-Perceptive`, terrain was not sorted |
 | p02 | the same with a corrected rule for steppable ground and more holes | PPO, from p01 `model_9999` | trained, terrain was not sorted |
 | p03 | commands, pushes and two rewards that fit terrain with holes | PPO, from p02 | trained, terrain was not sorted |
-| p04 | p03 on terrain that is sorted by type and level | PPO, from p03b `model_1500` | ready to train, `--start_from` |
-| j01 | policy with the map of m03 | PPO, true map with the chance tanh(CV of the episode rewards), as in START | planned |
+| p04 | p03 on terrain that is sorted by type and level | PPO, from p03b `model_1500` | trained, `model_2000` |
+| j01 | policy with the map of m03 | PPO, true map with the chance tanh(CV of the episode rewards), as in START | ready to train, `--camera_map` |
 
 ## Decided for p01
 
