@@ -259,7 +259,8 @@ class FusionTrainer:
                     chosen = 100.0 * trust[mask][:, cells]
                     add(f"{name}/{part}/trust", chosen.sum(), chosen.numel())
             keep.append({
-                "started": data["started"], "state": data["state"], "moving": out["state"][..., :3], "foot_inside": _foot_inside(data),
+                "started": data["started"], "state": data["state"], "velocity": out["velocity"],
+                "foot_inside": _foot_inside(data),
                 "trust": trust[..., ahead].mean(-1), "error": 100.0 * (out["height"] - ground)[..., ahead].abs().mean(-1),
                 "fooled": (data["seen"] - ground)[..., ahead].abs().mean(-1),
             })  # fmt: skip
@@ -275,10 +276,12 @@ class FusionTrainer:
             elif name.startswith("edges/"):
                 result[name] = float("nan")
         data = {k: torch.cat([row[k] for row in keep]) for k in keep[0]}
-        way, whole = drift(data["moving"] / 2.0, data["state"][..., :3] / 2.0, data["started"], steps=50)
+        way, whole = drift(data["velocity"], data["state"][..., :3] / 2.0, data["started"], steps=50)
         if whole.any():
             result["drift/after 1 s cm"] = 100.0 * way[whole].norm(dim=-1).median().item()
             result["drift/after 1 s P90 cm"] = 100.0 * way[whole].norm(dim=-1).quantile(0.9).item()
+            # An error that always has the same direction does more harm than its size says.
+            result["drift/forward after 1 s cm"] = 100.0 * way[whole][:, 0].mean().item()
         return result | self._reaction(data)
 
     @staticmethod
@@ -324,7 +327,8 @@ def table(result: dict[str, float]) -> str:
     lines.append(f"  edges on clean ground: both {result['edges/both']:.1f}, sharp {result['edges/sharp']:.1f}")
     if "drift/after 1 s cm" in result:
         lines.append(f"  motion felt by the legs, error after 1 s: {result['drift/after 1 s cm']:.1f} cm, "
-                     f"in every tenth case more than {result['drift/after 1 s P90 cm']:.1f} cm")  # fmt: skip
+                     f"in every tenth case more than {result['drift/after 1 s P90 cm']:.1f} cm, "
+                     f"on average {result['drift/forward after 1 s cm']:+.1f} cm forward")  # fmt: skip
     if "holes/near/sharp found %" in result:
         parts = [f"{k} " + " / ".join(f"{result[f'holes/{p}/{k} found %']:.0f} % ({result[f'holes/{p}/{k} false %']:.1f} % false)"
                                       for p in ("near", "ahead")) for k in ("both", "sharp")]  # fmt: skip

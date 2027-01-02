@@ -100,7 +100,7 @@ terrain of this test are closer to the additional training than to that in Isaac
 
 The first m02 remembers what the camera saw in one vector. That was enough for stairs, but not for holes: eight rounds over
 100 minutes of walking on gaps, beams and stones did not bring the robots across. Now the memory is a grid on the ground
-(`grid_memory.py`). The robot moves over it with the motion that the blind estimator feels, so no odometry is needed, and a
+(`grid_memory.py`). The robot moves over it with the motion of the feet that stand (`velocity_from_feet` in `robot.py`), and a
 small network decides for every cell what to take from a new image. `--vector_memory` brings the old one back.
 
 The robots walk with a policy that gets the true map, as a blind one does not get across holes:
@@ -112,7 +112,11 @@ python scripts/train_fusion.py --map logs/<m01 run>/model.pt --resume logs/<m02 
 
 - The blind estimator, the selector and m01 come from m02. Only the grid and the U-Net start anew. The old parts learn ten
   times more slowly, because the grid depends on the motion that they feel.
-- `drift` is the error of this motion after half a second, added up. The evaluation prints it after one second.
+- The velocity of the blind estimator only fills in while no foot stands. At first it moved the robot over the grid alone,
+  but in MuJoCo it was always about 2 cm/s too fast, which moved the edges of the holes. An m03 from before this change
+  needs no new training.
+- `drift` is the error of the blind velocity after half a second, added up. The evaluation prints the error of the motion
+  over the grid after one second, and how much of it always points forward.
 - `deep ground found` is the share of the points more than 15 cm below the feet that the map also shows that deep.
 
 ## Use the map while the robot walks

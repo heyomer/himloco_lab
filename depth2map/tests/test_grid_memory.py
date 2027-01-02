@@ -88,6 +88,7 @@ def test_long_walk_keeps_the_robot_on_the_grid(memory):
 def test_sequence_in_parts_and_restart():
     torch.manual_seed(1)
     net = TerrainEstimator(grid_memory=True).eval()
+    net.blind_state[-1].bias.data[7:11] = 4.0  # all feet stand, so the motion comes from them
     obs = 0.1 * torch.randn(12, 2, 45)
     obs[..., 6:9] = torch.tensor([0.0, 0.0, -1.0])
     started = torch.zeros(12, 2, dtype=torch.bool)

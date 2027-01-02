@@ -17,7 +17,7 @@ import torch.nn.functional as F
 from .config import GridCfg, QueryCfg
 from .grid_memory import GridMemory, body_motion
 from .model import CENTRE, SCALE
-from .robot import DEFAULT_JOINT_POS, feet_in_base, soles_from_gravity
+from .robot import DEFAULT_JOINT_POS, feet_in_base, soles_from_gravity, velocity_from_feet
 
 NUM_OBS = 45
 """Command 3, angular velocity 3 (x 0.25), gravity 3, joint angles 12, joint speeds 12 (x 0.05), last action 12."""
@@ -98,8 +98,24 @@ class TerrainEstimator(nn.Module):
 
     def start(self, num_envs: int, device) -> tuple[torch.Tensor, ...]:
         vectors = tuple(torch.zeros(num_envs, n, device=device) for n in (self.hidden, self.selector_hidden, 1))
-        camera = self.camera_grid.start(num_envs, device) if self.grid_memory else (vectors[0].clone(),)
+        if self.grid_memory:
+            # Joint angles 12, turning rate 3 and contacts 4 of the last step, for the motion over the grid.
+            camera = (torch.zeros(num_envs, 19, device=device), *self.camera_grid.start(num_envs, device))
+        else:
+            camera = (vectors[0].clone(),)
         return vectors + camera
+
+    def _walked(self, obs, started, state, last):
+        """Velocity (T, B, 3) of the base from the legs and the gyroscope, and what the next call needs as ``last``. The blind
+        estimator only says which feet stand, and fills in while none does: its own velocity has a small constant error, which
+        moves the holes in the grid."""
+        now = torch.cat((obs[..., 9:21] + self.default_joint_pos, obs[..., 3:6] / 0.25, torch.sigmoid(state[..., 7:11])), -1)
+        before = torch.cat((last.unsqueeze(0), now[:-1]))
+        before = torch.where(started.unsqueeze(-1), now, before)
+        joints, turning, contact = now.split((12, 3, 4), dim=-1)
+        guess = state[..., :3] / 2.0
+        before = before.split((12, 3, 4), dim=-1)
+        return velocity_from_feet(joints, turning, obs[..., 6:9], contact, guess, *before), now[-1]
 
     def _read(self, grid: torch.Tensor, xy: torch.Tensor) -> torch.Tensor:
         """Values (N, 4) of maps (N, P) at points (N, 4, 2) of the heading frame."""
@@ -136,14 +152,18 @@ class TerrainEstimator(nn.Module):
         motion = torch.cat((state[..., :3].detach(), obs[..., 3:9]), dim=-1)
         signal = torch.cat((motion, new, ages), dim=-1)
         if self.grid_memory:
-            moves = body_motion(motion[..., :3] / 2.0, obs[..., 3:6] / 0.25, obs[..., 6:9])
+            last, *grid_memory = camera_memory
+            velocity, last = self._walked(obs, started, state.detach(), last)
+            moves = body_motion(velocity, obs[..., 3:6] / 0.25, obs[..., 6:9])
             if delay is None:
                 raise ValueError("The grid memory has to know how old every image is.")
-            camera, camera_log_variance, camera_memory = self.camera_grid(
-                images, step, env, delay, moves, motion, started, camera_memory, self.points
+            camera, camera_log_variance, grid_memory = self.camera_grid(
+                images, step, env, delay, moves, motion, started, grid_memory, self.points
             )
+            camera_memory = (last, *grid_memory)
             camera = camera.clamp(-1.0, 0.6)
         else:
+            velocity = motion[..., :3] / 2.0
             h, last = _unroll(self.camera_gru, torch.cat((features, signal), -1), camera_memory[0], started)
             camera_memory = (last,)
             camera, camera_raw = self.camera_map(h).chunk(2, dim=-1)
@@ -182,6 +202,7 @@ class TerrainEstimator(nn.Module):
         )
         out = {
             "height": height, "variance": variance, "trust": gate, "trust_logit": trust, "state": state,
+            "velocity": velocity,
             "camera": camera, "camera_log_variance": camera_log_variance,
             "blind": blind, "blind_log_variance": blind_log_variance,
         }  # fmt: skip

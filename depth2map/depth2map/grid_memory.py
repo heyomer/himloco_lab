@@ -1,9 +1,9 @@
 """Memory of the camera as a grid on the ground, instead of one vector.
 
 The vector memory of m02 has to learn how every hole wanders through it while the robot walks. Here the grid stays where it
-is and the robot moves over it, so edges do not blur. Where the robot is follows from the motion that the blind estimator
-feels (velocity from the legs, turning rate from the IMU). Its drift does not matter much, because the robot steps on a place
-about one second after it has seen it. No odometry is needed. A small convolutional GRU decides for every cell what to take
+is and the robot moves over it, so edges do not blur. Where the robot is follows from the feet that stand, and from the turning
+rate of the IMU (``velocity_from_feet`` in ``robot.py``). Its drift does not matter much, because the robot steps on a place
+about one second after it has seen it. No other odometry is needed. A small convolutional GRU decides for every cell what to take
 from a new image, as the fixed rules of AME-2 do in ``fusion.py``.
 """
 
