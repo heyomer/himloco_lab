@@ -210,66 +210,85 @@ class FusionTrainer:
 
     @torch.no_grad()
     def evaluate(self, chunks: int = 6, steps: int = 50) -> dict[str, float]:
-        """Mean errors in cm and trust in percent on new data, by what the camera went through."""
-        keep = []
-        for _ in range(chunks):
-            batch = self.rollout(steps)
-            self._entry_weight(batch)
-            out, self.memory = self._forward(batch, self.memory)
-            sharp = [self.sharpener({k: out[k][t] for k in SHARP_INPUTS})[0] for t in range(steps)]
-            out["sharp"] = torch.stack(sharp)
-            keep.append({k: batch[k] for k in ("ground", "seen", "kind", "camera_state", "inside", "foot_gap", "foot_covered",
-                                               "started", "state")} | {k: out[k] for k in ("height", "camera", "blind", "trust", "sharp")} | {"moving": out["state"][..., :3]})  # fmt: skip
-        data = {k: torch.cat([row[k] for row in keep]) for k in keep[0]}
-        works = data["camera_state"] == WORKING
-        groups = {
-            "clean": (data["kind"] == CLEAN) & works,
-            "grass": (data["kind"] == GRASS) & data["inside"] & works,
-            "water": (data["kind"] == WATER) & data["inside"] & works,
-            "failed": (data["kind"] == CLEAN) & ~works,
-        }
+        """Mean errors in cm and trust in percent on new data, by what the camera went through. Only sums are kept of the
+        maps, as those of all chunks together do not fit next to the simulation on a GPU."""
         ahead = self.net.points[:, 0] > 0.3
+        parts = (("near", ~ahead), ("ahead", ahead))
+        sums, counts, keep = {}, {}, []
+
+        def add(name, total, count):
+            sums[name] = sums.get(name, 0.0) + total.double()
+            counts[name] = counts.get(name, 0) + count
+
+        for _ in range(chunks):
+            data = self.rollout(steps)
+            self._entry_weight(data)
+            out, self.memory = self._forward(data, self.memory)
+            maps = {"camera": out["camera"], "blind": out["blind"], "both": out["height"]}
+            maps["sharp"] = torch.stack([self.sharpener({k: out[k][t] for k in SHARP_INPUTS})[0] for t in range(steps)])
+            ground, trust = data["ground"], out["trust"]
+            works = data["camera_state"] == WORKING
+            groups = {
+                "clean": (data["kind"] == CLEAN) & works,
+                "grass": (data["kind"] == GRASS) & data["inside"] & works,
+                "water": (data["kind"] == WATER) & data["inside"] & works,
+                "failed": (data["kind"] == CLEAN) & ~works,
+            }
+            clean = groups["clean"]
+            # Where the ground is not level: the places that the feet have to avoid.
+            edges = ~steppable_cells(ground.flatten(0, 1), self.sharpener.num_y, self.sharpener.num_x).view_as(ground)
+            edges &= clean.unsqueeze(-1)
+            # Ground 15 cm and more below the feet of a standing robot, where the camera works and nothing covers the ground.
+            deep = ground[clean] < DEEP
+            for k, height in maps.items():
+                error = 100.0 * (height - ground).abs()
+                for name, mask in groups.items():
+                    for part, cells in parts:
+                        chosen = error[mask][:, cells]
+                        add(f"{name}/{part}/{k}", chosen.sum(), chosen.numel())
+                if k not in ("both", "sharp"):
+                    continue
+                add(f"edges/{k}", error[edges].sum(), int(edges.sum()))
+                said = height[clean] < DEEP
+                for part, cells in parts:
+                    truth, told = deep[:, cells], said[:, cells]
+                    add(f"holes/{part}/{k} found %", 100.0 * (told & truth).sum(), int(truth.sum()))
+                    add(f"holes/{part}/{k} false %", 100.0 * (told & ~truth).sum(), int((~truth).sum()))
+            for name, mask in groups.items():
+                for part, cells in parts:
+                    chosen = 100.0 * trust[mask][:, cells]
+                    add(f"{name}/{part}/trust", chosen.sum(), chosen.numel())
+            keep.append({
+                "started": data["started"], "state": data["state"], "moving": out["state"][..., :3], "foot_inside": _foot_inside(data),
+                "trust": trust[..., ahead].mean(-1), "error": 100.0 * (out["height"] - ground)[..., ahead].abs().mean(-1),
+                "fooled": (data["seen"] - ground)[..., ahead].abs().mean(-1),
+            })  # fmt: skip
+            del data, out, maps, ground, trust, error, height, edges, deep, said, chosen
+        holes = counts["holes/near/sharp found %"] + counts["holes/ahead/sharp found %"] > 0
         result = {}
-        errors = {k: 100.0 * (data[k] - data["ground"]).abs() for k in ("camera", "blind", "height", "sharp")}
-        for name, mask in groups.items():
-            if not mask.any():
-                continue
-            for part, cells in (("near", ~ahead), ("ahead", ahead)):
-                for k, error in errors.items():
-                    result[f"{name}/{part}/{'both' if k == 'height' else k}"] = error[mask][:, cells].mean().item()
-                result[f"{name}/{part}/trust"] = 100.0 * data["trust"][mask][:, cells].mean().item()
-        # Where the ground is not level: the places that the feet have to avoid.
-        edges = ~steppable_cells(data["ground"].flatten(0, 1), self.sharpener.num_y, self.sharpener.num_x).view_as(data["ground"])
-        edges &= groups["clean"].unsqueeze(-1)
-        for k in ("height", "sharp"):
-            result[f"edges/{'both' if k == 'height' else k}"] = errors[k][edges].mean().item()
-        # Ground 15 cm and more below the feet of a standing robot, where the camera works and nothing covers the ground.
-        clean = groups["clean"]
-        deep = data["ground"][clean] < DEEP
-        if deep.any():
-            for part, cells in (("near", ~ahead), ("ahead", ahead)):
-                truth = deep[:, cells]
-                for k in ("height", "sharp"):
-                    said = data[k][clean][:, cells] < DEEP
-                    name = f"holes/{part}/{'both' if k == 'height' else k}"
-                    result[f"{name} found %"] = 100.0 * (said & truth).sum().item() / max(1, truth.sum().item())
-                    result[f"{name} false %"] = 100.0 * (said & ~truth).sum().item() / max(1, (~truth).sum().item())
+        for name, total in sums.items():
+            if name.startswith("holes/"):
+                if holes:
+                    result[name] = total.item() / max(1, counts[name])
+            elif counts[name]:
+                result[name] = total.item() / counts[name]
+            elif name.startswith("edges/"):
+                result[name] = float("nan")
+        data = {k: torch.cat([row[k] for row in keep]) for k in keep[0]}
         way, whole = drift(data["moving"] / 2.0, data["state"][..., :3] / 2.0, data["started"], steps=50)
         if whole.any():
             result["drift/after 1 s cm"] = 100.0 * way[whole].norm(dim=-1).median().item()
             result["drift/after 1 s P90 cm"] = 100.0 * way[whole].norm(dim=-1).quantile(0.9).item()
-        return result | self._reaction(data, ahead)
+        return result | self._reaction(data)
 
     @staticmethod
-    def _reaction(data, ahead: torch.Tensor, still: int = 25, watch: int = 25, fooled: float = 0.04) -> dict[str, float]:
+    def _reaction(data, still: int = 25, watch: int = 25, fooled: float = 0.04) -> dict[str, float]:
         """What happens around the first step into grass, when a foot goes below the seen surface after half a second
         without that. An entry counts if the camera is fooled about the ground ahead by more than 4 cm on average, at the
         entry and half a second later. This does not depend on the networks, so runs can be compared. The trust is that in
         the ground ahead: near the legs it is low anyway, as they know that ground themselves."""
-        inside = _foot_inside(data)
-        trust = data["trust"][..., ahead].mean(-1)
-        error = 100.0 * (data["height"] - data["ground"])[..., ahead].abs().mean(-1)
-        wrong = (data["seen"] - data["ground"])[..., ahead].abs().mean(-1) > fooled
+        inside, trust, error = data["foot_inside"], data["trust"], data["error"]
+        wrong = data["fooled"] > fooled
         entries = []
         for b in range(inside.shape[1]):
             for t in inside[:, b].nonzero().squeeze(1).tolist():

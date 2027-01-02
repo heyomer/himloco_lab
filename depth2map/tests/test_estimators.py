@@ -236,17 +236,15 @@ class TestTraining:
         assert (weight[:, 1] == 1.0).all() and (weight[:, 2] > 1.0).sum() == 5
 
     def test_the_reaction_is_measured_where_the_camera_is_fooled(self):
-        ahead = torch.tensor([False, True])
-        ground = torch.zeros(80, 3, 2)
-        seen = ground.clone()
-        seen[:, :2] = 0.2  # the third robot walks towards the end of the grass
+        fooled = torch.zeros(80, 3)
+        fooled[:, :2] = 0.2  # the third robot walks towards the end of the grass
         inside = torch.zeros(80, 3, dtype=torch.bool)
         inside[40] = True
-        trust = torch.full((80, 3, 2), 0.9)
+        trust = torch.full((80, 3), 0.9)
         trust[42:, 0] = 0.1
-        data = {"ground": ground, "seen": seen, "trust": trust, "height": trust * 0.2, "started": torch.zeros(80, 3, dtype=torch.bool),
-                "foot_gap": torch.where(inside, -0.1, 0.1).unsqueeze(-1), "foot_covered": torch.ones(80, 3, 1, dtype=torch.bool)}  # fmt: skip
-        result = FusionTrainer._reaction(data, ahead)
+        data = {"foot_inside": inside, "trust": trust, "error": trust * 20.0, "fooled": fooled,
+                "started": torch.zeros(80, 3, dtype=torch.bool)}  # fmt: skip
+        result = FusionTrainer._reaction(data)
         assert result["entry/count"] == 2.0 and result["entry/distrust before %"] == 0.0
         assert result["entry/distrust after 40 ms %"] == 50.0 and result["entry/distrust after 480 ms %"] == 50.0
         assert result["entry/error before cm"] == pytest.approx(18.0) and result["entry/error after 40 ms cm"] == pytest.approx(10.0)
